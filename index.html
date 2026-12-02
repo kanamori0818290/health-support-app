@@ -12,6 +12,7 @@
     {
         "imports": {
             "react": "https://esm.sh/react@18.2.0",
+            "react/jsx-runtime": "https://esm.sh/react@18.2.0/jsx-runtime",
             "react-dom/client": "https://esm.sh/react-dom@18.2.0/client",
             "lucide-react": "https://esm.sh/lucide-react@0.294.0",
             "firebase/app": "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js",
@@ -37,14 +38,20 @@
             body { background: white !important; color: black !important; }
             .no-print { display: none !important; }
             .print-only { display: block !important; }
-            @page { margin: 15mm; size: A4 portrait; }
+            body.printing-doctor-format header,
+            body.printing-doctor-format main,
+            body.printing-doctor-format .print-return-plan,
+            body.printing-doctor-format .doctor-modal-screen { display: none !important; }
+            body.printing-doctor-format .doctor-format-print-only { display: block !important; }
+            @page { margin: 12mm; size: A4 portrait; }
         }
     </style>
 </head>
 <body class="bg-slate-50 text-slate-800 font-sans select-none sm:select-auto">
     <div id="root"></div>
 
-    <script type="text/babel" data-type="module">
+    <!-- Babelの500KB超過エラーおよび不要なES5変換による肥大化を防ぐため、JSXのみをcompact指定で高速変換して実行 -->
+    <script type="application/x-portal-jsx" id="portal-jsx-source">
         import React, { useState, useEffect, useMemo, useCallback } from 'react';
         import { createRoot } from 'react-dom/client';
         import {
@@ -118,6 +125,15 @@
             { id: 'p2_hat_8', label: '⑧ 通勤時間帯・通勤手段での移動に支障がない' },
             { id: 'p2_hat_9', label: '⑨ 今回の健康問題について振り返りができており、再発防止の具体策が考えられている' },
             { id: 'p2_hat_10', label: '⑩ 体調に懸念が生じた際には、すみやかに職制や健康支援へ相談・受診できる' }
+        ];
+
+        const DOCTOR_WORK_CRITERIA_ITEMS = [
+            { id: 'dr_crit_1', num: '1)', label: '始業・就業時刻を守って所定労働時間働ける（通常・週5日）' },
+            { id: 'dr_crit_2', num: '2)', label: '独力で安全に通勤ができる（配偶者などによる車での送迎で代替することは可能）' },
+            { id: 'dr_crit_3', num: '3)', label: '通常の業務遂行にあたって必要となる機器（OA機器など）を支障なく操作できること\nまた工場であれば、安全に機械装置を操作できること' },
+            { id: 'dr_crit_4', num: '4)', label: 'ほかの従業員とコミュニケーションを取って協調して仕事ができること' },
+            { id: 'dr_crit_5', num: '5)', label: '復帰後3か月程度で、必要に応じて時間外・休日労働ができること（月20時間程度を想定）' },
+            { id: 'dr_crit_6', num: '6)', label: '復帰後3か月程度で、国内出張できること' }
         ];
 
         const TENKAI_PATTERNS = {
@@ -459,6 +475,10 @@
             const [lifeWeekTab, setLifeWeekTab] = useState(1);
             const [dragSelect, setDragSelect] = useState(null);
             const [lifeModal, setLifeModal] = useState(null);
+
+            // --- Phase Ⅱ 主治医提示用フォーマット（就業基準・主治医記入欄）モーダルステート ---
+            const [showDoctorFormatModal, setShowDoctorFormatModal] = useState(false);
+            const [doctorPresentationMode, setDoctorPresentationMode] = useState(false);
 
             // --- Phase Ⅱ 発展期 決定通知アップロードステート ---
             const [ohpDecisionFile, setOhpDecisionFile] = useState(null);
@@ -1624,6 +1644,16 @@
                 showToast("活動記録を削除しました。", "info");
             };
 
+            const handlePrintDoctorFormat = () => {
+                document.body.classList.add('printing-doctor-format');
+                setTimeout(() => {
+                    window.print();
+                    setTimeout(() => {
+                        document.body.classList.remove('printing-doctor-format');
+                    }, 300);
+                }, 100);
+            };
+
             // --- Phase Ⅱ 発展期 決定通知アップロードリレー ハンドラ ---
             const handleUploadOhpDecisionNotice = async () => {
                 if (!ohpDecisionFile) { showToast("健康支援で発行する「就業措置に関する決定通知」を選択してください。", "warning"); return; }
@@ -1880,16 +1910,30 @@
 
             const isTeichakuAllChecked = Boolean(formData.p1_teichaku_1 && formData.p1_teichaku_2 && formData.p1_teichaku_3);
             const p1AchStatuses = PHASE1_ACHIEVE_ITEMS.map(item => formData[item.id] || '');
-            const isP1AchAllClear = p1AchStatuses.every(st => st === 'circle');
+            const p1AchUnanswered = PHASE1_ACHIEVE_ITEMS.filter(item => !formData[item.id]);
+            const p1AchCrossItems = PHASE1_ACHIEVE_ITEMS.filter(item => formData[item.id] === 'cross');
             const p1AchTriangleItems = PHASE1_ACHIEVE_ITEMS.filter(item => formData[item.id] === 'triangle');
+            const p1AchMissingReasonItems = p1AchTriangleItems.filter(item => !(formData[`${item.id}_reason`] || '').trim());
+            const isP1AchAllClear = p1AchStatuses.every(st => st === 'circle');
+            const canSubmitP1Ach = p1AchUnanswered.length === 0 && p1AchCrossItems.length === 0 && p1AchMissingReasonItems.length === 0;
 
             const selectedTenkaiWorkStyle = formData.p2_tenkai_work_style || '1';
             const isTenkai2WeeksDone = Boolean(formData.p2_tenkai_2weeks_done);
             const isTenkaiDrBothOk = Boolean(formData.p2_tenkai_dr_agree && formData.p2_tenkai_dr_consult);
 
             const p2HatStatuses = PHASE2_HATTEN_ITEMS.map(item => formData[item.id] || '');
-            const isP2HatAllClear = p2HatStatuses.every(st => st === 'circle');
+            const p2HatUnanswered = PHASE2_HATTEN_ITEMS.filter(item => !formData[item.id]);
+            const p2HatCrossItems = PHASE2_HATTEN_ITEMS.filter(item => formData[item.id] === 'cross');
             const p2HatTriangleItems = PHASE2_HATTEN_ITEMS.filter(item => formData[item.id] === 'triangle');
+            const p2HatMissingReasonItems = p2HatTriangleItems.filter(item => !(formData[`${item.id}_reason`] || '').trim());
+            const isP2HatAllClear = p2HatStatuses.every(st => st === 'circle');
+            const canSubmitP2Hat = p2HatUnanswered.length === 0 && p2HatCrossItems.length === 0 && p2HatMissingReasonItems.length === 0;
+
+            const canEditDoctorFormat = isAdmin || canEdit('ohp') || canEdit('employee');
+            const canEditDoctorCompanyCriteria7 = isAdmin || canEdit('ohp');
+            const hasDoctorCriteriaInconsistency = formData.dr_fmt_opinion === 'possible' && (
+                [...DOCTOR_WORK_CRITERIA_ITEMS.map(c => c.id), 'dr_crit_7'].some(cid => formData[cid] === 'cross')
+            );
 
             const followupOneWeekBeforeDate = formData.p2_m5_followup_date ? addDaysToDateStr(formData.p2_m5_followup_date, -7) : '';
 
@@ -2059,6 +2103,509 @@
                                     <div className="flex gap-2">
                                         <button type="button" onClick={() => setLifeModal(null)} className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-lg text-xs">キャンセル</button>
                                         <button type="button" onClick={handleSaveLifeBlock} className="px-5 py-2 bg-sky-600 hover:bg-sky-700 text-white font-bold rounded-lg text-xs shadow-sm">予定を登録</button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* 主治医提示用フォーマット（就業基準・主治医記入欄）モーダル */}
+                    {showDoctorFormatModal && (
+                        <div className="doctor-modal-screen fixed inset-0 bg-slate-900/65 flex items-center justify-center z-[295] backdrop-blur-sm p-2 sm:p-4">
+                            <div className="bg-white rounded-2xl shadow-2xl max-w-4xl w-full max-h-[94vh] flex flex-col animate-fade-in-up overflow-hidden border border-slate-300">
+                                {/* モーダル上部コントロールバー */}
+                                <div className="px-4 sm:px-6 py-3.5 border-b border-slate-200 flex flex-wrap justify-between items-center gap-2 bg-slate-800 text-white">
+                                    <div className="flex items-center gap-2">
+                                        <HeartPulse className="w-5 h-5 text-emerald-400"/>
+                                        <span className="font-bold text-sm sm:text-base">主治医提示用フォーマット（就業基準の確認・主治医記入欄）</span>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => setDoctorPresentationMode(!doctorPresentationMode)}
+                                            className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${doctorPresentationMode ? 'bg-amber-400 text-slate-950 border-amber-300' : 'bg-slate-700 hover:bg-slate-600 text-white border-slate-500'}`}
+                                        >
+                                            {doctorPresentationMode ? '✓ 診察室提示モード中' : '📱 診察室提示モード'}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={handlePrintDoctorFormat}
+                                            className="px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-800 rounded-lg text-xs font-bold flex items-center gap-1 shadow-xs"
+                                        >
+                                            <Printer className="w-3.5 h-3.5"/> A4印刷 / PDF保存
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => { setShowDoctorFormatModal(false); setDoctorPresentationMode(false); }}
+                                            className="text-slate-300 hover:text-white px-2 py-1 text-sm font-bold"
+                                        >
+                                            ✕
+                                        </button>
+                                    </div>
+                                </div>
+
+                                {/* フォーマット本体 */}
+                                <div className="p-5 sm:p-8 overflow-y-auto flex-grow space-y-6 bg-white text-slate-900">
+                                    {!doctorPresentationMode && (
+                                        <div className="bg-sky-50 border border-sky-200 rounded-xl p-3.5 text-xs text-sky-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                            <div>
+                                                <strong>💡 使い方：</strong> 受診時に「📱 診察室提示モード」を押して主治医の先生に画面を見せ、そのままチェック・ご記入いただくか、「🖨️ A4印刷」で紙に出力してご持参ください。
+                                            </div>
+                                            {formData.dr_fmt_saved_at && (
+                                                <span className="bg-white border border-sky-300 text-sky-800 px-2.5 py-1 rounded font-bold whitespace-nowrap">
+                                                    保存済: {formData.dr_fmt_saved_at}
+                                                </span>
+                                            )}
+                                        </div>
+                                    )}
+
+                                    <div className="border-2 border-slate-800 rounded-xl p-5 sm:p-7 space-y-6">
+                                        <div className="text-center border-b-2 border-slate-800 pb-4">
+                                            <h3 className="text-lg sm:text-xl font-black tracking-wide text-slate-900">職場復帰に関する就業基準および主治医意見書</h3>
+                                            <p className="text-xs text-slate-600 mt-1">
+                                                対象従業員：<span className="font-bold text-slate-900">{formData.name || '未設定'}</span>
+                                                {formData.department ? `（所属：${formData.department}）` : ''}
+                                            </p>
+                                        </div>
+
+                                        {/* 1. 就業基準（1〜7 個別評価チェック） */}
+                                        <div className="space-y-3">
+                                            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-100 px-3.5 py-2 rounded-lg border border-slate-300">
+                                                <h4 className="font-black text-sm sm:text-base text-slate-900">■ 就業基準（個別の評価）</h4>
+                                                <span className="text-[11px] font-bold text-slate-600">主治医評価：○（可能）／ △（配慮・条件付）／ ×（不可）</span>
+                                            </div>
+
+                                            <div className="border border-slate-300 rounded-xl divide-y divide-slate-200 overflow-hidden">
+                                                {DOCTOR_WORK_CRITERIA_ITEMS.map((crit) => {
+                                                    const cVal = formData[crit.id] || '';
+                                                    return (
+                                                        <div key={crit.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white hover:bg-slate-50/70">
+                                                            <div className="text-xs sm:text-sm font-medium text-slate-800 whitespace-pre-line leading-relaxed">
+                                                                <span className="font-black mr-1.5">{crit.num}</span>{crit.label}
+                                                            </div>
+                                                            <div className="flex items-center gap-1.5 flex-shrink-0">
+                                                                {[
+                                                                    { key: 'circle', label: '○ 可能', activeCls: 'bg-emerald-600 text-white border-emerald-700' },
+                                                                    { key: 'triangle', label: '△ 配慮要', activeCls: 'bg-amber-500 text-white border-amber-600' },
+                                                                    { key: 'cross', label: '× 不可', activeCls: 'bg-rose-600 text-white border-rose-700' }
+                                                                ].map((opt) => (
+                                                                    <button
+                                                                        key={opt.key}
+                                                                        type="button"
+                                                                        disabled={!canEditDoctorFormat}
+                                                                        onClick={() => setFormData(prev => ({ ...prev, [crit.id]: prev[crit.id] === opt.key ? '' : opt.key }))}
+                                                                        className={`px-2.5 py-1.5 rounded-lg text-xs font-black border transition-colors ${cVal === opt.key ? opt.activeCls : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'}`}
+                                                                    >
+                                                                        {opt.label}
+                                                                    </button>
+                                                                ))}
+                                                            </div>
+                                                        </div>
+                                                    );
+                                                })}
+
+                                                {/* 7) その他（人事・産業医・保健師がいつでも記載可能） */}
+                                                <div className="p-3.5 space-y-2.5 bg-amber-50/40">
+                                                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                                                        <div className="flex-grow space-y-1.5">
+                                                            <div className="flex flex-wrap items-center gap-2">
+                                                                <span className="text-xs sm:text-sm font-black text-slate-900">7) その他：</span>
+                                                                {!doctorPresentationMode && (
+                                                                    <span className="text-[10px] font-bold bg-purple-100 text-purple-900 border border-purple-300 px-2 py-0.5 rounded">
+                                                                        会社側（人事・産業医・保健師）記載欄
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                            {canEditDoctorCompanyCriteria7 && !doctorPresentationMode ? (
+                                                                <div className="space-y-1.5">
+                                                                    <textarea
+                                                                        name="dr_crit_7_company_note"
+                                                                        value={formData.dr_crit_7_company_note || ''}
+                                                                        onChange={handleInputChange}
+                                                                        placeholder="人事・産業医・保健師から主治医へ確認したい個別業務・注意事項をいつでも記載できます（例：20kg程度の重量物運搬あり、クリーンルーム内での単独作業あり 等）"
+                                                                        className="w-full p-2.5 border border-purple-300 rounded-lg text-xs sm:text-sm bg-white font-medium h-20"
+                                                                    ></textarea>
+                                                                    <div className="text-right">
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => { saveData({}); showToast("就業基準「7) その他」の注意事項を保存しました。", "success"); }}
+                                                                            className="px-3 py-1 bg-purple-700 hover:bg-purple-800 text-white rounded text-xs font-bold"
+                                                                        >
+                                                                            7) その他の記載内容を保存
+                                                                        </button>
+                                                                    </div>
+                                                                </div>
+                                                            ) : (
+                                                                <div className="p-2.5 bg-white border border-slate-300 rounded-lg text-xs sm:text-sm font-bold text-slate-800 whitespace-pre-wrap min-h-[42px]">
+                                                                    {formData.dr_crit_7_company_note ? `（ ${formData.dr_crit_7_company_note} ）` : '（ 特記なし ）'}
+                                                                </div>
+                                                            )}
+                                                        </div>
+
+                                                        <div className="flex items-center gap-1.5 flex-shrink-0 pt-1">
+                                                            {[
+                                                                { key: 'circle', label: '○ 可能', activeCls: 'bg-emerald-600 text-white border-emerald-700' },
+                                                                { key: 'triangle', label: '△ 配慮要', activeCls: 'bg-amber-500 text-white border-amber-600' },
+                                                                { key: 'cross', label: '× 不可', activeCls: 'bg-rose-600 text-white border-rose-700' }
+                                                            ].map((opt) => (
+                                                                <button
+                                                                    key={opt.key}
+                                                                    type="button"
+                                                                    disabled={!canEditDoctorFormat}
+                                                                    onClick={() => setFormData(prev => ({ ...prev, dr_crit_7: prev.dr_crit_7 === opt.key ? '' : opt.key }))}
+                                                                    className={`px-2.5 py-1.5 rounded-lg text-xs font-black border transition-colors ${(formData.dr_crit_7 || '') === opt.key ? opt.activeCls : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'}`}
+                                                                >
+                                                                    {opt.label}
+                                                                </button>
+                                                            ))}
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        {/* 2. 主治医記入欄 */}
+                                        <div className="space-y-5 pt-2">
+                                            <div className="bg-slate-800 text-white px-3.5 py-2 rounded-lg">
+                                                <h4 className="font-black text-sm sm:text-base">■ 主治医記入欄</h4>
+                                            </div>
+
+                                            <div className="grid grid-cols-1 gap-4">
+                                                <div>
+                                                    <label className="block text-xs sm:text-sm font-bold text-slate-800 mb-1">診断名：</label>
+                                                    <input
+                                                        type="text"
+                                                        name="dr_fmt_diagnosis"
+                                                        value={formData.dr_fmt_diagnosis || ''}
+                                                        onChange={handleInputChange}
+                                                        disabled={!canEditDoctorFormat}
+                                                        placeholder="診断名をご記入ください"
+                                                        className="w-full p-2.5 border border-slate-300 rounded-lg text-sm bg-white"
+                                                    />
+                                                </div>
+
+                                                <div>
+                                                    <label className="block text-xs sm:text-sm font-bold text-slate-800 mb-1">治療・処方内容：</label>
+                                                    <textarea
+                                                        name="dr_fmt_treatment"
+                                                        value={formData.dr_fmt_treatment || ''}
+                                                        onChange={handleInputChange}
+                                                        disabled={!canEditDoctorFormat}
+                                                        placeholder="現在の治療内容・処方内容等をご記入ください"
+                                                        className="w-full p-2.5 border border-slate-300 rounded-lg text-sm h-20 bg-white"
+                                                    ></textarea>
+                                                </div>
+
+                                                {/* 今後の見通し */}
+                                                <div className="p-4 border border-slate-300 rounded-xl bg-slate-50/60 space-y-3">
+                                                    <label className="block text-xs sm:text-sm font-black text-slate-800">今後の見通し：</label>
+                                                    <div className="flex flex-col gap-3 text-xs sm:text-sm">
+                                                        <label className="inline-flex items-center gap-2.5 font-bold text-slate-800 cursor-pointer">
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={formData.dr_fmt_visit_plan === 'unnecessary'}
+                                                                disabled={!canEditDoctorFormat}
+                                                                onChange={(e) => setFormData(prev => ({ ...prev, dr_fmt_visit_plan: e.target.checked ? 'unnecessary' : '' }))}
+                                                                className="w-4 h-4 text-slate-800 rounded"
+                                                            />
+                                                            <span>□ 通院　不要</span>
+                                                        </label>
+
+                                                        <div className="space-y-2">
+                                                            <label className="inline-flex items-center gap-2.5 font-bold text-slate-800 cursor-pointer">
+                                                                <input
+                                                                    type="checkbox"
+                                                                    checked={formData.dr_fmt_visit_plan === 'necessary'}
+                                                                    disabled={!canEditDoctorFormat}
+                                                                    onChange={(e) => setFormData(prev => ({ ...prev, dr_fmt_visit_plan: e.target.checked ? 'necessary' : '' }))}
+                                                                    className="w-4 h-4 text-slate-800 rounded"
+                                                                />
+                                                                <span>□ 通院　要</span>
+                                                            </label>
+
+                                                            <div className="pl-6 flex flex-wrap items-center gap-2 text-xs sm:text-sm">
+                                                                <span className="font-bold text-slate-700">頻度：</span>
+                                                                <label className="inline-flex items-center gap-1 bg-white px-2.5 py-1.5 rounded-lg border border-slate-300">
+                                                                    <input
+                                                                        type="radio"
+                                                                        name="dr_fmt_visit_freq_type"
+                                                                        value="weekly"
+                                                                        checked={formData.dr_fmt_visit_freq_type === 'weekly'}
+                                                                        disabled={!canEditDoctorFormat}
+                                                                        onChange={handleInputChange}
+                                                                    />
+                                                                    <input
+                                                                        type="number"
+                                                                        min="1"
+                                                                        name="dr_fmt_visit_freq_weeks"
+                                                                        value={formData.dr_fmt_visit_freq_weeks || ''}
+                                                                        disabled={!canEditDoctorFormat}
+                                                                        onChange={(e) => setFormData(prev => ({ ...prev, dr_fmt_visit_plan: 'necessary', dr_fmt_visit_freq_type: 'weekly', dr_fmt_visit_freq_weeks: e.target.value }))}
+                                                                        className="w-12 p-1 border border-slate-300 rounded text-center font-bold"
+                                                                        placeholder="○"
+                                                                    />
+                                                                    <span>週間に1回</span>
+                                                                </label>
+                                                                <span>/</span>
+                                                                <label className="inline-flex items-center gap-1 bg-white px-2.5 py-1.5 rounded-lg border border-slate-300">
+                                                                    <input
+                                                                        type="radio"
+                                                                        name="dr_fmt_visit_freq_type"
+                                                                        value="monthly"
+                                                                        checked={formData.dr_fmt_visit_freq_type === 'monthly'}
+                                                                        disabled={!canEditDoctorFormat}
+                                                                        onChange={handleInputChange}
+                                                                    />
+                                                                    <input
+                                                                        type="number"
+                                                                        min="1"
+                                                                        name="dr_fmt_visit_freq_months"
+                                                                        value={formData.dr_fmt_visit_freq_months || ''}
+                                                                        disabled={!canEditDoctorFormat}
+                                                                        onChange={(e) => setFormData(prev => ({ ...prev, dr_fmt_visit_plan: 'necessary', dr_fmt_visit_freq_type: 'monthly', dr_fmt_visit_freq_months: e.target.value }))}
+                                                                        className="w-12 p-1 border border-slate-300 rounded text-center font-bold"
+                                                                        placeholder="○"
+                                                                    />
+                                                                    <span>か月に1回</span>
+                                                                </label>
+                                                                <span>/</span>
+                                                                <label className="inline-flex items-center gap-1 bg-white px-2.5 py-1.5 rounded-lg border border-slate-300 flex-grow sm:flex-grow-0">
+                                                                    <input
+                                                                        type="radio"
+                                                                        name="dr_fmt_visit_freq_type"
+                                                                        value="other"
+                                                                        checked={formData.dr_fmt_visit_freq_type === 'other'}
+                                                                        disabled={!canEditDoctorFormat}
+                                                                        onChange={handleInputChange}
+                                                                    />
+                                                                    <span>その他(</span>
+                                                                    <input
+                                                                        type="text"
+                                                                        name="dr_fmt_visit_freq_other"
+                                                                        value={formData.dr_fmt_visit_freq_other || ''}
+                                                                        disabled={!canEditDoctorFormat}
+                                                                        onChange={(e) => setFormData(prev => ({ ...prev, dr_fmt_visit_plan: 'necessary', dr_fmt_visit_freq_type: 'other', dr_fmt_visit_freq_other: e.target.value }))}
+                                                                        className="w-32 sm:w-44 p-1 border border-slate-300 rounded text-xs"
+                                                                        placeholder="頻度・詳細"
+                                                                    />
+                                                                    <span>)</span>
+                                                                </label>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                </div>
+
+                                                {/* 主治医意見 */}
+                                                <div className="p-4 border border-slate-300 rounded-xl bg-slate-50/60 space-y-2.5">
+                                                    <label className="block text-xs sm:text-sm font-black text-slate-800">主治医意見：</label>
+                                                    <div className="flex flex-wrap gap-4 text-xs sm:text-sm">
+                                                        <label className={`inline-flex items-center gap-2.5 px-4 py-2.5 rounded-xl border-2 font-bold cursor-pointer ${formData.dr_fmt_opinion === 'possible' ? 'bg-emerald-50 border-emerald-600 text-emerald-950' : 'bg-white border-slate-300'}`}>
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={formData.dr_fmt_opinion === 'possible'}
+                                                                disabled={!canEditDoctorFormat}
+                                                                onChange={(e) => setFormData(prev => ({ ...prev, dr_fmt_opinion: e.target.checked ? 'possible' : '' }))}
+                                                                className="w-4 h-4 text-emerald-600 rounded"
+                                                            />
+                                                            <span>□ 就業が可能と考える</span>
+                                                        </label>
+                                                        <label className={`inline-flex items-center gap-2.5 px-4 py-2.5 rounded-xl border-2 font-bold cursor-pointer ${formData.dr_fmt_opinion === 'concerned' ? 'bg-rose-50 border-rose-600 text-rose-950' : 'bg-white border-slate-300'}`}>
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={formData.dr_fmt_opinion === 'concerned'}
+                                                                disabled={!canEditDoctorFormat}
+                                                                onChange={(e) => setFormData(prev => ({ ...prev, dr_fmt_opinion: e.target.checked ? 'concerned' : '' }))}
+                                                                className="w-4 h-4 text-rose-600 rounded"
+                                                            />
+                                                            <span>□ 就業に懸念がある</span>
+                                                        </label>
+                                                    </div>
+                                                    <p className="text-xs text-slate-600 leading-relaxed pt-1">
+                                                        ※なお、上記の総合的な意見と上記の個別の評価（就業基準1〜7）について、不整合があると判断される場合については、原則として再度確認ができるまでの間については、復帰判定については保留にするものとします。
+                                                    </p>
+                                                    {hasDoctorCriteriaInconsistency && (
+                                                        <div className="p-3 bg-amber-50 border border-amber-400 rounded-lg text-xs font-bold text-amber-900 flex items-center gap-2">
+                                                            <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0"/>
+                                                            <span>「就業が可能と考える」が選択されていますが、就業基準の個別評価に「× 不可」が含まれています。不整合がないかご確認ください。</span>
+                                                        </div>
+                                                    )}
+                                                </div>
+
+                                                {/* 復帰にあたり、留意すべき事項 */}
+                                                <div className="p-4 border border-slate-300 rounded-xl bg-slate-50/60 space-y-3">
+                                                    <label className="block text-xs sm:text-sm font-black text-slate-800">復帰にあたり、留意すべき事項：</label>
+                                                    <div className="flex flex-col sm:flex-row gap-3 text-xs sm:text-sm">
+                                                        <label className={`inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl border-2 font-bold cursor-pointer ${formData.dr_fmt_precaution === 'none' ? 'bg-emerald-50 border-emerald-600 text-emerald-950' : 'bg-white border-slate-300'}`}>
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={formData.dr_fmt_precaution === 'none'}
+                                                                disabled={!canEditDoctorFormat}
+                                                                onChange={(e) => setFormData(prev => ({ ...prev, dr_fmt_precaution: e.target.checked ? 'none' : '' }))}
+                                                                className="w-4 h-4 text-emerald-600 rounded"
+                                                            />
+                                                            <span>□ 特になし</span>
+                                                        </label>
+                                                        <label className={`inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl border-2 font-bold cursor-pointer ${formData.dr_fmt_precaution === 'yes' ? 'bg-amber-50 border-amber-600 text-amber-950' : 'bg-white border-slate-300'}`}>
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={formData.dr_fmt_precaution === 'yes'}
+                                                                disabled={!canEditDoctorFormat}
+                                                                onChange={(e) => setFormData(prev => ({ ...prev, dr_fmt_precaution: e.target.checked ? 'yes' : '' }))}
+                                                                className="w-4 h-4 text-amber-600 rounded"
+                                                            />
+                                                            <span>□ 留意すべき事項あり（症状固定の場合はその旨記載願います）</span>
+                                                        </label>
+                                                    </div>
+                                                    <p className="text-xs text-slate-600 leading-relaxed">
+                                                        ※但し、留意すべき事項が本来の期待役割に見合う労働提供を妨げると判断した場合には、引き続き療養を指示することがあります。
+                                                    </p>
+                                                    <div>
+                                                        <label className="block text-xs font-bold text-slate-700 mb-1">コメント記入欄（留意事項の詳細・症状固定の有無など）：</label>
+                                                        <textarea
+                                                            name="dr_fmt_comment"
+                                                            value={formData.dr_fmt_comment || ''}
+                                                            onChange={handleInputChange}
+                                                            disabled={!canEditDoctorFormat}
+                                                            placeholder="復帰にあたり配慮・留意すべき事項やコメントをご記入ください"
+                                                            className="w-full p-3 border border-slate-300 rounded-lg text-sm h-24 bg-white"
+                                                        ></textarea>
+                                                    </div>
+                                                </div>
+
+                                                {/* 署名・医療機関記入欄 */}
+                                                <div className="border-t-2 border-slate-300 pt-5 space-y-4">
+                                                    <p className="text-sm font-bold text-slate-900">上記の通り意見致します。</p>
+                                                    <div className="flex flex-wrap items-center gap-2 text-sm">
+                                                        <input
+                                                            type="number"
+                                                            name="dr_fmt_sign_year"
+                                                            value={formData.dr_fmt_sign_year || ''}
+                                                            onChange={handleInputChange}
+                                                            disabled={!canEditDoctorFormat}
+                                                            placeholder="2026"
+                                                            className="w-24 p-2 border border-slate-300 rounded-lg text-center font-bold bg-white"
+                                                        />
+                                                        <span className="font-bold">年</span>
+                                                        <input
+                                                            type="number"
+                                                            min="1"
+                                                            max="12"
+                                                            name="dr_fmt_sign_month"
+                                                            value={formData.dr_fmt_sign_month || ''}
+                                                            onChange={handleInputChange}
+                                                            disabled={!canEditDoctorFormat}
+                                                            placeholder="12"
+                                                            className="w-16 p-2 border border-slate-300 rounded-lg text-center font-bold bg-white"
+                                                        />
+                                                        <span className="font-bold">月</span>
+                                                        <input
+                                                            type="number"
+                                                            min="1"
+                                                            max="31"
+                                                            name="dr_fmt_sign_day"
+                                                            value={formData.dr_fmt_sign_day || ''}
+                                                            onChange={handleInputChange}
+                                                            disabled={!canEditDoctorFormat}
+                                                            placeholder="2"
+                                                            className="w-16 p-2 border border-slate-300 rounded-lg text-center font-bold bg-white"
+                                                        />
+                                                        <span className="font-bold">日</span>
+                                                        {canEditDoctorFormat && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    const now = new Date();
+                                                                    setFormData(prev => ({
+                                                                        ...prev,
+                                                                        dr_fmt_sign_year: String(now.getFullYear()),
+                                                                        dr_fmt_sign_month: String(now.getMonth() + 1),
+                                                                        dr_fmt_sign_day: String(now.getDate())
+                                                                    }));
+                                                                }}
+                                                                className="ml-2 px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-xs font-bold border border-slate-300"
+                                                            >
+                                                                本日を入力
+                                                            </button>
+                                                        )}
+                                                    </div>
+
+                                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs sm:text-sm">
+                                                        <div className="sm:col-span-2">
+                                                            <label className="block font-bold text-slate-700 mb-1">医療機関所在地</label>
+                                                            <input
+                                                                type="text"
+                                                                name="dr_fmt_clinic_address"
+                                                                value={formData.dr_fmt_clinic_address || ''}
+                                                                onChange={handleInputChange}
+                                                                disabled={!canEditDoctorFormat}
+                                                                placeholder="都道府県・市区町村・番地"
+                                                                className="w-full p-2.5 border border-slate-300 rounded-lg bg-white"
+                                                            />
+                                                        </div>
+                                                        <div>
+                                                            <label className="block font-bold text-slate-700 mb-1">医療機関名</label>
+                                                            <input
+                                                                type="text"
+                                                                name="dr_fmt_clinic_name"
+                                                                value={formData.dr_fmt_clinic_name || ''}
+                                                                onChange={handleInputChange}
+                                                                disabled={!canEditDoctorFormat}
+                                                                placeholder="○○病院 / ○○クリニック"
+                                                                className="w-full p-2.5 border border-slate-300 rounded-lg bg-white"
+                                                            />
+                                                        </div>
+                                                        <div>
+                                                            <label className="block font-bold text-slate-700 mb-1">医師氏名</label>
+                                                            <input
+                                                                type="text"
+                                                                name="dr_fmt_doctor_name"
+                                                                value={formData.dr_fmt_doctor_name || ''}
+                                                                onChange={handleInputChange}
+                                                                disabled={!canEditDoctorFormat}
+                                                                placeholder="主治医ご芳名"
+                                                                className="w-full p-2.5 border border-slate-300 rounded-lg bg-white font-bold"
+                                                            />
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* モーダル下部アクションバー */}
+                                <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex flex-wrap justify-between items-center gap-3">
+                                    <button
+                                        type="button"
+                                        onClick={handlePrintDoctorFormat}
+                                        className="px-4 py-2.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-1.5"
+                                    >
+                                        <Printer className="w-4 h-4"/> A4印刷する
+                                    </button>
+                                    <div className="flex items-center gap-2 ml-auto">
+                                        <button
+                                            type="button"
+                                            onClick={() => { setShowDoctorFormatModal(false); setDoctorPresentationMode(false); }}
+                                            className="px-5 py-2.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-xl text-xs sm:text-sm font-bold"
+                                        >
+                                            閉じる
+                                        </button>
+                                        {canEditDoctorFormat && (
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    const nowStr = new Date().toLocaleString('ja-JP');
+                                                    saveData({
+                                                        dr_fmt_saved_at: nowStr,
+                                                        p2_tenkai_dr_agree: formData.dr_fmt_opinion === 'possible' ? true : formData.p2_tenkai_dr_agree
+                                                    });
+                                                    showToast("主治医提示フォーマットの記入内容を保存しました！", "success");
+                                                }}
+                                                className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-bold shadow-sm flex items-center gap-1.5"
+                                            >
+                                                <Check className="w-4 h-4"/> 記入内容を保存する
+                                            </button>
+                                        )}
                                     </div>
                                 </div>
                             </div>
@@ -3119,7 +3666,7 @@
                                         </div>
 
                                         {/* 可愛い人マーク付き サブステップ所在地ナビゲーション */}
-                                        <div className="bg-slate-100 p-3 pt-7 rounded-xl border border-slate-200 mb-8">
+                                        <div className="bg-slate-100 p-3 pt-7 rounded-xl border border-slate-200 mb-6">
                                             <div className="flex flex-wrap gap-2">
                                                 {[
                                                     { step: 0, label: '0. 私傷病休業相談' },
@@ -3155,6 +3702,42 @@
                                                 })}
                                             </div>
                                         </div>
+
+                                        {/* Phase Ⅱ 常設：人事・産業医・保健師向け「就業基準 7) その他」随時記載バー */}
+                                        {(actualPgStep >= 2.1 || activePgTab >= 2.1) && canEditDoctorCompanyCriteria7 && (
+                                            <div className="mb-8 bg-purple-50 border-2 border-purple-200 rounded-xl p-4 space-y-2.5">
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                    <div className="flex items-center gap-2">
+                                                        <RoleSectionBadge roleType="ohp" text="人事・産業医・保健師 随時入力可"/>
+                                                        <span className="font-bold text-xs sm:text-sm text-purple-950">主治医提示フォーマット「就業基準 7) その他」記載欄</span>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setShowDoctorFormatModal(true)}
+                                                        className="px-3 py-1.5 bg-white hover:bg-purple-100 text-purple-800 border border-purple-300 rounded-lg text-xs font-bold flex items-center gap-1 shadow-xs"
+                                                    >
+                                                        <Eye className="w-3.5 h-3.5"/> 主治医フォーマット全体を確認
+                                                    </button>
+                                                </div>
+                                                <div className="flex flex-col sm:flex-row gap-2">
+                                                    <input
+                                                        type="text"
+                                                        name="dr_crit_7_company_note"
+                                                        value={formData.dr_crit_7_company_note || ''}
+                                                        onChange={handleInputChange}
+                                                        placeholder="Phase Ⅱ期間中いつでも入力可能：主治医に確認してほしい個別業務・注意すべき事項（例：重量物20kgの取り扱いあり、夜勤シフトあり 等）"
+                                                        className="flex-grow p-2.5 border border-purple-300 rounded-lg text-xs sm:text-sm bg-white font-medium"
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => { saveData({}); showToast("就業基準「7) その他」の記載内容を保存しました。", "success"); }}
+                                                        className="px-4 py-2 bg-purple-700 hover:bg-purple-800 text-white font-bold rounded-lg text-xs whitespace-nowrap shadow-xs"
+                                                    >
+                                                        記載内容を保存
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        )}
 
                                         {/* --------------------------------------------------------- */}
                                         {/* pgStep 0: 私傷病休業シミュレーション */}
@@ -3627,43 +4210,76 @@
                                         {/* --------------------------------------------------------- */}
                                         {activePgTab === 1.8 && (
                                             <section className="space-y-8 animate-fade-in-up">
-                                                {/* 1. 本人入力：10項目達成チェック */}
+                                                {/* 1. 本人入力：10項目達成チェック（○・△・×） */}
                                                 <div className="border-2 border-blue-200 rounded-xl p-6 bg-blue-50/20 space-y-5">
                                                     <div className="flex flex-wrap justify-between items-center gap-2 border-b border-blue-200 pb-3">
                                                         <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
-                                                            <span className="w-2 h-6 bg-blue-600 rounded-full"></span>【Phase Ⅰ 達成項目チェック】 10項目セルフチェック
+                                                            <span className="w-2 h-6 bg-blue-600 rounded-full"></span>【Phase Ⅰ 達成項目チェック】 10項目セルフチェック（○・△・×）
                                                         </h3>
                                                         <RoleSectionBadge roleType="employee" text="本人入力エリア"/>
                                                     </div>
 
                                                     <div className="bg-amber-50 border-l-4 border-amber-500 p-4 rounded-r-xl text-xs sm:text-sm text-amber-950 space-y-1 leading-relaxed">
-                                                        <p>・すべての項目（①〜⑩）がクリア（<strong>○</strong>）できないと <strong>Phase Ⅱ</strong> にいけません。<strong>1個でもダメ（△）なら Phase Ⅰ 導入期に戻ります。</strong></p>
-                                                        <p>・もし1つでも<strong>「△」</strong>のものがある場合は、下の<strong>「その他」欄に何番とその理由を記載</strong>してください。</p>
-                                                        <p>・達成したら職制にメールを送信し、その内容を職制が本人と連絡して<strong>ダブルチェック</strong>します。</p>
+                                                        <p>・各項目を <strong>「○」「△」「×」</strong> で回答してください。<strong>「△」を選択した項目は必ずその理由を記載</strong>してください。</p>
+                                                        <p>・<strong>「×」が1つでもある場合は Phase Ⅱ に進めないため、Phase Ⅰ 導入期に戻ります。</strong></p>
+                                                        <p>・全項目を入力し（「×」なし・△の理由記載済）、提出すると職制へメールを送信し、職制が本人と連絡して<strong>ダブルチェック</strong>します。</p>
                                                     </div>
 
                                                     <div className="border border-slate-200 rounded-xl overflow-hidden bg-white divide-y divide-slate-100">
                                                         {PHASE1_ACHIEVE_ITEMS.map((item) => {
                                                             const val = formData[item.id] || '';
+                                                            const reasonKey = `${item.id}_reason`;
                                                             const disabledAch = !canEdit('employee') && !isAdmin;
                                                             return (
-                                                                <div key={item.id} className={`p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${val === 'circle' ? 'bg-emerald-50/40' : val === 'triangle' ? 'bg-rose-50/50' : ''}`}>
-                                                                    <span className="text-sm font-bold text-slate-800">{item.label}</span>
-                                                                    <div className="flex items-center gap-2 flex-shrink-0">
-                                                                        <button type="button" disabled={disabledAch} onClick={() => setFormData(prev => ({ ...prev, [item.id]: 'circle' }))} className={`px-4 py-1.5 rounded-lg text-xs font-black border-2 ${val === 'circle' ? 'bg-emerald-600 text-white border-emerald-700' : 'bg-white text-slate-600 border-slate-300'}`}>○ クリア</button>
-                                                                        <button type="button" disabled={disabledAch} onClick={() => setFormData(prev => ({ ...prev, [item.id]: 'triangle' }))} className={`px-4 py-1.5 rounded-lg text-xs font-black border-2 ${val === 'triangle' ? 'bg-rose-600 text-white border-rose-700' : 'bg-white text-slate-600 border-slate-300'}`}>△ 未達成</button>
+                                                                <div key={item.id} className={`p-3.5 space-y-2.5 ${val === 'circle' ? 'bg-emerald-50/40' : val === 'triangle' ? 'bg-amber-50/60' : val === 'cross' ? 'bg-rose-50/60' : ''}`}>
+                                                                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                                                        <span className="text-sm font-bold text-slate-800">{item.label}</span>
+                                                                        <div className="flex items-center gap-2 flex-shrink-0">
+                                                                            <button type="button" disabled={disabledAch} onClick={() => setFormData(prev => ({ ...prev, [item.id]: 'circle' }))} className={`px-3.5 py-1.5 rounded-lg text-xs font-black border-2 transition-colors ${val === 'circle' ? 'bg-emerald-600 text-white border-emerald-700' : 'bg-white text-slate-600 border-slate-300 hover:bg-emerald-50'}`}>○</button>
+                                                                            <button type="button" disabled={disabledAch} onClick={() => setFormData(prev => ({ ...prev, [item.id]: 'triangle' }))} className={`px-3.5 py-1.5 rounded-lg text-xs font-black border-2 transition-colors ${val === 'triangle' ? 'bg-amber-500 text-white border-amber-600' : 'bg-white text-slate-600 border-slate-300 hover:bg-amber-50'}`}>△</button>
+                                                                            <button type="button" disabled={disabledAch} onClick={() => setFormData(prev => ({ ...prev, [item.id]: 'cross' }))} className={`px-3.5 py-1.5 rounded-lg text-xs font-black border-2 transition-colors ${val === 'cross' ? 'bg-rose-600 text-white border-rose-700' : 'bg-white text-slate-600 border-slate-300 hover:bg-rose-50'}`}>×</button>
+                                                                        </div>
                                                                     </div>
+                                                                    {val === 'triangle' && (
+                                                                        <div className="pl-2 sm:pl-4 pt-1">
+                                                                            <label className="block text-xs font-bold text-amber-900 mb-1">
+                                                                                △の理由を記載してください <span className="text-red-600">*必須</span>
+                                                                            </label>
+                                                                            <input
+                                                                                type="text"
+                                                                                name={reasonKey}
+                                                                                value={formData[reasonKey] || ''}
+                                                                                onChange={handleInputChange}
+                                                                                disabled={disabledAch}
+                                                                                placeholder="例：起床時間は安定しているが、週に1回ほど夕方に軽い眠気が出るため調整中"
+                                                                                className="w-full p-2 border border-amber-400 rounded-lg text-xs sm:text-sm bg-white"
+                                                                            />
+                                                                        </div>
+                                                                    )}
                                                                 </div>
                                                             );
                                                         })}
                                                     </div>
 
+                                                    {p1AchCrossItems.length > 0 && (
+                                                        <div className="p-3.5 bg-rose-50 border border-rose-300 rounded-xl text-xs sm:text-sm font-bold text-rose-800 flex items-center gap-2">
+                                                            <AlertTriangle className="w-4 h-4 text-rose-600 flex-shrink-0"/>
+                                                            <span>「×」の項目（{p1AchCrossItems.map(i => i.label.split(' ')[0]).join('、')}）があるため Phase Ⅱ へ進めません。下のボタンから Phase Ⅰ 導入期に戻って療養を継続してください。</span>
+                                                        </div>
+                                                    )}
+
+                                                    {p1AchMissingReasonItems.length > 0 && (
+                                                        <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs font-bold text-amber-900">
+                                                            ※「△」を選択した項目（{p1AchMissingReasonItems.map(i => i.label.split(' ')[0]).join('、')}）の理由を入力してください。
+                                                        </div>
+                                                    )}
+
                                                     <div className="space-y-1.5">
                                                         <label className="block text-sm font-bold text-slate-800">
-                                                            その他（もし1つでも「△」のものがある場合は、何番とその理由を記載してください）
-                                                            {p1AchTriangleItems.length > 0 && <span className="ml-2 text-xs text-rose-600 font-black">※現在 △: {p1AchTriangleItems.map(i => i.label.split(' ')[0]).join('、')}</span>}
+                                                            その他・全体補足コメント（任意）
+                                                            {p1AchTriangleItems.length > 0 && <span className="ml-2 text-xs text-amber-700 font-black">※現在 △: {p1AchTriangleItems.map(i => i.label.split(' ')[0]).join('、')}</span>}
                                                         </label>
-                                                        <textarea name="p1_achieve_other" value={formData.p1_achieve_other || ''} onChange={handleInputChange} disabled={!canEdit('employee') && !isAdmin} placeholder="例：⑤ 昼間に眠気が出ることがあるため、起床時刻を調整中です。" className="w-full p-3 border border-slate-300 rounded-lg h-24 text-sm bg-white"></textarea>
+                                                        <textarea name="p1_achieve_other" value={formData.p1_achieve_other || ''} onChange={handleInputChange} disabled={!canEdit('employee') && !isAdmin} placeholder="全体を通して補足したい事項があれば記載してください" className="w-full p-3 border border-slate-300 rounded-lg h-20 text-sm bg-white"></textarea>
                                                     </div>
 
                                                     {(canEdit('employee') || isAdmin) && (
@@ -3675,29 +4291,34 @@
                                                                 <button
                                                                     type="button"
                                                                     onClick={() => {
-                                                                        if (p1AchTriangleItems.length > 0 && !(formData.p1_achieve_other || '').trim()) {
-                                                                            showToast("「△」がある場合は、その他欄に何番とその理由を記載してから戻ってください。", "warning");
+                                                                        if (p1AchMissingReasonItems.length > 0) {
+                                                                            showToast("「△」を選択した項目の理由を記載してから戻ってください。", "warning");
                                                                             return;
                                                                         }
                                                                         const nowStr = new Date().toLocaleString('ja-JP');
-                                                                        const logText = `【Phase Ⅰ 達成項目チェック】未達成（△あり）のため Phase Ⅰ 導入期へ戻りました。\n理由: ${formData.p1_achieve_other || '未記入'}`;
+                                                                        const triReasons = p1AchTriangleItems.map(it => `${it.label.split(' ')[0]}: ${formData[`${it.id}_reason`] || ''}`).join(' / ');
+                                                                        const logText = `【Phase Ⅰ 達成項目チェック】未達成（×または△）のため Phase Ⅰ 導入期へ戻りました。\n${triReasons ? `△理由: ${triReasons}\n` : ''}補足: ${formData.p1_achieve_other || '未記入'}`;
                                                                         saveData({ pg_step: 1, p1_emp_submitted: false, contact_logs: [...(formData.contact_logs || []), { date: nowStr, text: logText, author: `${currentUser?.name}`, role: currentRole }] });
                                                                         setViewPgStep(null);
-                                                                        showToast("理由を保存し、Phase Ⅰ 導入期へ戻りました。", "info");
+                                                                        showToast("内容を保存し、Phase Ⅰ 導入期へ戻りました。", "info");
                                                                     }}
                                                                     className="px-5 py-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 font-bold rounded-lg text-xs flex items-center gap-1.5"
                                                                 >
-                                                                    <RotateCcw className="w-4 h-4"/> △があるため Phase Ⅰ 導入期に戻る
+                                                                    <RotateCcw className="w-4 h-4"/> ×・未達成のため Phase Ⅰ 導入期に戻る
                                                                 </button>
                                                             </div>
 
                                                             <button
                                                                 type="button"
-                                                                disabled={!isP1AchAllClear}
+                                                                disabled={!canSubmitP1Ach}
                                                                 onClick={() => {
                                                                     const nowStr = new Date().toLocaleString('ja-JP');
-                                                                    const itemsSummary = PHASE1_ACHIEVE_ITEMS.map(it => `${it.label}: ○`).join('\n');
-                                                                    const logText = `【Phase Ⅰ 達成項目チェック 全10項目達成】本人から職制へダブルチェック依頼が送信されました。`;
+                                                                    const itemsSummary = PHASE1_ACHIEVE_ITEMS.map(it => {
+                                                                        const st = formData[it.id];
+                                                                        const mark = st === 'circle' ? '○' : st === 'triangle' ? `△（理由: ${formData[`${it.id}_reason`] || ''}）` : '×';
+                                                                        return `${it.label}: ${mark}`;
+                                                                    }).join('\n');
+                                                                    const logText = `【Phase Ⅰ 達成項目チェック提出】本人から職制へダブルチェック依頼が送信されました（○:${PHASE1_ACHIEVE_ITEMS.length - p1AchTriangleItems.length}件 / △:${p1AchTriangleItems.length}件）。`;
                                                                     saveData({
                                                                         p1_emp_submitted: true,
                                                                         p1_achieved_at: nowStr,
@@ -3706,15 +4327,15 @@
                                                                     const mgrEmail = usersList.find(u => u.id === formData.assigned_manager_id)?.email || formData.manager_email || '';
                                                                     setEmailDraft({
                                                                         to: mgrEmail,
-                                                                        subject: `【就業支援ポータル】Phase Ⅰ 達成項目クリア・ダブルチェック依頼 (${formData.name}さん)`,
-                                                                        body: `職制担当者 様\n\n${formData.name} さんが「Phase Ⅰ 達成項目チェック（10項目）」をすべて達成（○）しました。\n以下の内容をご確認のうえ、本人と連絡してダブルチェックの実施をお願いいたします。\n\n■ 達成項目チェック内容：\n${itemsSummary}\n\n■ その他・補足：\n${formData.p1_achieve_other || 'なし'}\n\n▼就業支援ポータル\n${getPortalUrl()}`,
+                                                                        subject: `【就業支援ポータル】Phase Ⅰ 達成項目チェック提出・ダブルチェック依頼 (${formData.name}さん)`,
+                                                                        body: `職制担当者 様\n\n${formData.name} さんから「Phase Ⅰ 達成項目チェック（10項目）」が提出されました。\n以下の内容（△の状況補足含む）をご確認のうえ、本人と連絡してダブルチェックの実施をお願いいたします。\n※差し戻す場合は必ず保健師を通して差し戻してください。\n\n■ 達成項目チェック内容：\n${itemsSummary}\n\n■ その他・全体補足：\n${formData.p1_achieve_other || 'なし'}\n\n▼就業支援ポータル\n${getPortalUrl()}`,
                                                                         onClose: () => {}
                                                                     });
                                                                     showToast("職制宛のメール文面を作成しました！職制のダブルチェックをお待ちください。", "success");
                                                                 }}
-                                                                className={`px-7 py-3 rounded-full font-bold text-xs sm:text-sm shadow-md flex items-center gap-1.5 ${isP1AchAllClear ? 'bg-blue-600 hover:bg-blue-700 text-white' : 'bg-slate-300 text-slate-500 cursor-not-allowed'}`}
+                                                                className={`px-7 py-3 rounded-full font-bold text-xs sm:text-sm shadow-md flex items-center gap-1.5 ${canSubmitP1Ach ? 'bg-blue-600 hover:bg-blue-700 text-white' : 'bg-slate-300 text-slate-500 cursor-not-allowed'}`}
                                                             >
-                                                                10項目達成！職制へメール送信（ダブルチェック依頼） <Send className="w-4 h-4"/>
+                                                                職制へメール送信（ダブルチェック依頼） <Send className="w-4 h-4"/>
                                                             </button>
                                                         </div>
                                                     )}
@@ -3754,7 +4375,8 @@
                                                                         onClick={() => {
                                                                             const nowStr = new Date().toLocaleString('ja-JP');
                                                                             const itemsDetail = PHASE1_ACHIEVE_ITEMS.map(it => {
-                                                                                const mark = formData[it.id] === 'circle' ? '○' : formData[it.id] === 'triangle' ? '△' : '未';
+                                                                                const st = formData[it.id];
+                                                                                const mark = st === 'circle' ? '○' : st === 'triangle' ? `△（理由: ${formData[`${it.id}_reason`] || ''}）` : st === 'cross' ? '×' : '未';
                                                                                 return `${it.label}: ${mark}`;
                                                                             }).join('\n');
                                                                             const logText = `【Phase Ⅰ 職制ダブルチェックOK】保健師へ連携メールが作成されました。\n職制メモ: ${formData.mgr_p1_double_check_note || 'なし'}`;
@@ -3931,7 +4553,42 @@
                                                     <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
                                                         <span className="w-2 h-6 bg-sky-600 rounded-full"></span>【Phase Ⅱ 展開期】 就業を意識した生活（2週間チェック ＆ 生活記録表）
                                                     </h3>
-                                                    <RoleSectionBadge roleType="employee" text="本人入力エリア"/>
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setShowDoctorFormatModal(true)}
+                                                            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs shadow-sm flex items-center gap-1.5"
+                                                        >
+                                                            <HeartPulse className="w-4 h-4"/> 主治医に見せるフォーマット（就業基準・意見欄）を開く
+                                                        </button>
+                                                        <RoleSectionBadge roleType="employee" text="本人入力エリア"/>
+                                                    </div>
+                                                </div>
+
+                                                {/* 主治医提示フォーマット案内カード */}
+                                                <div className="bg-emerald-50 border-2 border-emerald-300 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                                    <div className="space-y-1">
+                                                        <div className="flex flex-wrap items-center gap-2">
+                                                            <span className="bg-emerald-700 text-white text-[10px] font-black px-2 py-0.5 rounded">受診時提示・主治医チェック用</span>
+                                                            <span className="font-black text-sm text-emerald-950">主治医の先生に見せる「就業基準（1〜7）＆ 主治医記入欄」フォーマット</span>
+                                                            {formData.dr_fmt_saved_at && (
+                                                                <span className="bg-white border border-emerald-400 text-emerald-800 text-[11px] font-bold px-2 py-0.5 rounded-full">
+                                                                    ✅ 記入保存済（{formData.dr_fmt_opinion === 'possible' ? '就業可能' : formData.dr_fmt_opinion === 'concerned' ? '懸念あり' : '記入中'}）
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                        <p className="text-xs text-emerald-900">
+                                                            診察時にクリックして画面をそのまま主治医に提示してチェックしてもらうか、A4印刷してお渡しください。
+                                                            {formData.dr_crit_7_company_note && <span className="block font-bold text-purple-900 mt-0.5">📌 会社からの7)その他記載あり：「{formData.dr_crit_7_company_note}」</span>}
+                                                        </p>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setShowDoctorFormatModal(true)}
+                                                        className="px-5 py-2.5 bg-white hover:bg-emerald-100 text-emerald-900 border-2 border-emerald-600 font-black rounded-xl text-xs sm:text-sm whitespace-nowrap shadow-xs flex items-center justify-center gap-1.5"
+                                                    >
+                                                        <FileText className="w-4 h-4 text-emerald-700"/> フォーマットを表示・入力する
+                                                    </button>
                                                 </div>
 
                                                 {formData.p2_rework_used && (
@@ -4082,9 +4739,18 @@
 
                                                         {isTenkai2WeeksDone && (
                                                             <div className="bg-emerald-50 border-2 border-emerald-300 rounded-xl p-5 space-y-4 animate-fade-in-up">
-                                                                <div className="flex items-start gap-2.5 text-emerald-950 text-xs sm:text-sm font-bold">
-                                                                    <Info className="w-5 h-5 text-emerald-600 flex-shrink-0 mt-0.5"/>
-                                                                    <span>💡 2週間達成おめでとうございます！受診して「主治医が同意しているか」「復帰後の相談ができているか」を確認してください。主治医から2つについてOKが出た場合、発展期へ移行できます。</span>
+                                                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                                                    <div className="flex items-start gap-2.5 text-emerald-950 text-xs sm:text-sm font-bold">
+                                                                        <Info className="w-5 h-5 text-emerald-600 flex-shrink-0 mt-0.5"/>
+                                                                        <span>💡 2週間達成おめでとうございます！受診時に「主治医提示フォーマット」を先生に見せてチェックをいただき、「主治医が同意しているか」「復帰後の相談ができているか」を確認してください。</span>
+                                                                    </div>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => setShowDoctorFormatModal(true)}
+                                                                        className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-lg text-xs whitespace-nowrap flex items-center gap-1.5 self-start sm:self-center"
+                                                                    >
+                                                                        <HeartPulse className="w-4 h-4"/> 主治医フォーマットを開く
+                                                                    </button>
                                                                 </div>
                                                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                                                     <label className="flex items-center gap-3 p-3.5 bg-white rounded-xl border border-emerald-300 cursor-pointer font-bold text-sm text-emerald-950">
@@ -4179,19 +4845,19 @@
                                                             </div>
                                                             <button
                                                                 type="button"
-                                                                disabled={!isTenkai2WeeksDone || !isTenkaiDrBothOk}
+                                                                disabled={!formData.p2_tenkai_last_visit_date || !isTenkai2WeeksDone || !isTenkaiDrBothOk}
                                                                 onClick={() => {
                                                                     const nowStr = new Date().toLocaleString('ja-JP');
                                                                     saveData({
                                                                         pg_step: 2.5,
-                                                                        contact_logs: [...(formData.contact_logs || []), { date: nowStr, text: `【Phase Ⅱ 展開期完了 → 発展期へ移行】2週間パターン（${selectedTenkaiComboLabel}）達成および主治医同意・相談確認が完了しました。`, author: `${currentUser?.name}`, role: currentRole }]
+                                                                        contact_logs: [...(formData.contact_logs || []), { date: nowStr, text: `【Phase Ⅱ 展開期完了 → 発展期へ移行】2週間達成（${selectedTenkaiComboLabel}）および主治医2項目OKが確認され、Phase Ⅱ 発展期へ移行しました。`, author: `${currentUser?.name}`, role: currentRole }]
                                                                     });
                                                                     setViewPgStep(null);
                                                                     showToast("Phase Ⅱ 発展期へ移行しました！", "success");
                                                                 }}
-                                                                className={`px-7 py-3 rounded-full font-bold text-xs sm:text-sm shadow-md flex items-center gap-1.5 ${isTenkai2WeeksDone && isTenkaiDrBothOk ? 'bg-sky-600 hover:bg-sky-700 text-white' : 'bg-slate-300 text-slate-500 cursor-not-allowed'}`}
+                                                                className={`px-7 py-3 rounded-full font-bold text-xs sm:text-sm shadow-md flex items-center gap-1.5 ${formData.p2_tenkai_last_visit_date && isTenkai2WeeksDone && isTenkaiDrBothOk ? 'bg-sky-600 hover:bg-sky-700 text-white' : 'bg-slate-300 text-slate-500 cursor-not-allowed'}`}
                                                             >
-                                                                主治医2項目OK → Phase Ⅱ 発展期へ移行する <ChevronRight className="w-4 h-4"/>
+                                                                主治医2項目OK → Phase Ⅱ 発展期へ移行 <ChevronRight className="w-4 h-4"/>
                                                             </button>
                                                         </div>
                                                     )}
@@ -4200,63 +4866,111 @@
                                         )}
 
                                         {/* --------------------------------------------------------- */}
-                                        {/* pgStep 2.5: Phase Ⅱ 発展期（達成項目10個・業務内容チェック表・5者面談❶〜❹・決定通知アップロードリレー） */}
+                                        {/* pgStep 2.5: Phase Ⅱ 発展期（業務内容チェック表・達成10項目・5者面談❶〜❹・決定通知リレー） */}
                                         {/* --------------------------------------------------------- */}
                                         {activePgTab === 2.5 && (
                                             <section className="space-y-8 animate-fade-in-up">
-                                                {/* A. 本人入力：業務内容チェック表（5者面談までにチェック） */}
-                                                <div className="border-2 border-blue-200 rounded-xl p-6 bg-blue-50/20 space-y-4">
-                                                    <div className="flex flex-wrap justify-between items-center gap-2 border-b border-blue-200 pb-3">
+                                                {/* A. 本人入力：5者面談までに記載する「業務内容チェック表」 */}
+                                                <div className="border-2 border-amber-200 rounded-xl p-6 bg-amber-50/30 space-y-4">
+                                                    <div className="flex flex-wrap justify-between items-center gap-2 border-b border-amber-200 pb-3">
                                                         <div>
-                                                            <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2"><Briefcase className="w-5 h-5 text-blue-600"/> 1. 業務内容チェック表（5者面談までに本人チェック）</h3>
-                                                            <p className="text-xs text-slate-500 mt-0.5">ご自身の担当業務に当てはまる項目にチェックを入れてください（5者面談での就業制限判定に使用します）。</p>
+                                                            <span className="text-[10px] font-bold bg-amber-600 text-white px-2 py-0.5 rounded">5者面談までに本人がチェック</span>
+                                                            <h3 className="text-lg font-bold text-slate-800 mt-1">1. 業務内容チェック表（復帰予定業務の作業負荷確認）</h3>
                                                         </div>
                                                         <RoleSectionBadge roleType="employee" text="本人入力エリア"/>
                                                     </div>
-
+                                                    <p className="text-xs text-slate-600">
+                                                        5者面談（本人・産業医・職制・人事・保健師）までに、復帰後に想定されるご自身の業務内容で当てはまる項目すべてにチェックをつけてください。
+                                                    </p>
                                                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                                                        {WORK_CONTENT_CHECK_ITEMS.map(wc => (
-                                                            <label key={wc.id} className={`flex items-center gap-3 p-3 rounded-xl border-2 cursor-pointer transition-colors ${formData[wc.id] ? (wc.highlight ? 'bg-amber-50 border-amber-500 font-black text-amber-950' : 'bg-blue-50 border-blue-400 font-bold text-blue-950') : 'bg-white border-slate-200 hover:bg-slate-50'}`}>
-                                                                <input type="checkbox" name={wc.id} checked={Boolean(formData[wc.id])} onChange={handleCheckboxChange} disabled={!canEdit('employee') && !isAdmin} className="w-4 h-4 text-blue-600 rounded"/>
-                                                                <span className="text-xs sm:text-sm">{wc.label}</span>
+                                                        {WORK_CONTENT_CHECK_ITEMS.map((wc) => (
+                                                            <label key={wc.id} className={`flex items-center gap-3 p-3 rounded-xl border-2 cursor-pointer transition-colors ${formData[wc.id] ? 'bg-white border-amber-500 shadow-xs' : wc.highlight ? 'bg-amber-50/80 border-amber-300' : 'bg-white border-slate-200 hover:bg-amber-50/40'}`}>
+                                                                <input type="checkbox" name={wc.id} checked={Boolean(formData[wc.id])} onChange={handleCheckboxChange} disabled={!canEdit('employee') && !isAdmin} className="w-4 h-4 text-amber-600 rounded"/>
+                                                                <span className={`text-xs sm:text-sm font-bold ${wc.highlight ? 'text-amber-950' : 'text-slate-700'}`}>{wc.label}</span>
                                                             </label>
                                                         ))}
                                                     </div>
                                                     <div>
-                                                        <label className="block text-xs font-bold text-slate-700 mb-1">業務内容の補足メモ（重量物の重さ・頻度や業務上の懸念点など）</label>
-                                                        <input type="text" name="wc_memo" value={formData.wc_memo || ''} onChange={handleInputChange} disabled={!canEdit('employee') && !isAdmin} placeholder="例：20kg程度の資材運搬が週2回あります" className="w-full p-2.5 border border-slate-300 rounded-lg text-sm bg-white"/>
+                                                        <label className="block text-xs font-bold text-slate-700 mb-1">業務内容に関する補足・重量物の重さや頻度など（任意）</label>
+                                                        <input type="text" name="wc_memo" value={formData.wc_memo || ''} onChange={handleInputChange} disabled={!canEdit('employee') && !isAdmin} placeholder="例：15kg程度の製品ケースを1日数回運搬する作業あり など" className="w-full p-2.5 border border-slate-300 rounded-lg text-xs sm:text-sm bg-white"/>
                                                     </div>
                                                 </div>
 
-                                                {/* B. 本人入力：Phase Ⅱ 発展期 達成項目チェック（10個 ○/△） */}
+                                                {/* B. 本人入力：Phase Ⅱ 発展期 達成項目チェック（10個 ○/△/×） */}
                                                 <div className="border-2 border-blue-200 rounded-xl p-6 bg-blue-50/20 space-y-4">
                                                     <div className="flex flex-wrap justify-between items-center gap-2 border-b border-blue-200 pb-3">
-                                                        <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2"><CheckCircle className="w-5 h-5 text-blue-600"/> 2. Phase Ⅱ（発展期）達成項目チェック（10項目）</h3>
-                                                        <RoleSectionBadge roleType="employee" text="本人入力エリア"/>
+                                                        <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2"><CheckCircle className="w-5 h-5 text-blue-600"/> 2. Phase Ⅱ（発展期）達成項目チェック（10項目：○・△・×）</h3>
+                                                        <div className="flex items-center gap-2">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setShowDoctorFormatModal(true)}
+                                                                className="px-3 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-lg text-xs font-bold flex items-center gap-1"
+                                                            >
+                                                                <FileText className="w-3.5 h-3.5"/> 主治医意見フォーマット確認
+                                                            </button>
+                                                            <RoleSectionBadge roleType="employee" text="本人入力エリア"/>
+                                                        </div>
+                                                    </div>
+
+                                                    <div className="bg-amber-50 border-l-4 border-amber-500 p-3.5 rounded-r-xl text-xs text-amber-950 space-y-1">
+                                                        <p>・各項目を <strong>「○」「△」「×」</strong> で選択してください。<strong>「△」のときは必ずその理由を記載</strong>してください。</p>
+                                                        <p>・「×」がある場合は提出できません。また、職制確認で差し戻す場合は必ず保健師を通して差し戻します。</p>
                                                     </div>
 
                                                     <div className="border border-slate-200 rounded-xl overflow-hidden bg-white divide-y divide-slate-100">
                                                         {PHASE2_HATTEN_ITEMS.map((item) => {
                                                             const val = formData[item.id] || '';
+                                                            const reasonKey = `${item.id}_reason`;
                                                             const disabledHat = !canEdit('employee') && !isAdmin;
                                                             return (
-                                                                <div key={item.id} className={`p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${val === 'circle' ? 'bg-emerald-50/40' : val === 'triangle' ? 'bg-rose-50/50' : ''}`}>
-                                                                    <span className="text-sm font-bold text-slate-800">{item.label}</span>
-                                                                    <div className="flex items-center gap-2 flex-shrink-0">
-                                                                        <button type="button" disabled={disabledHat} onClick={() => setFormData(prev => ({ ...prev, [item.id]: 'circle' }))} className={`px-4 py-1.5 rounded-lg text-xs font-black border-2 ${val === 'circle' ? 'bg-emerald-600 text-white border-emerald-700' : 'bg-white text-slate-600 border-slate-300'}`}>○ クリア</button>
-                                                                        <button type="button" disabled={disabledHat} onClick={() => setFormData(prev => ({ ...prev, [item.id]: 'triangle' }))} className={`px-4 py-1.5 rounded-lg text-xs font-black border-2 ${val === 'triangle' ? 'bg-rose-600 text-white border-rose-700' : 'bg-white text-slate-600 border-slate-300'}`}>△ 未達成</button>
+                                                                <div key={item.id} className={`p-3.5 space-y-2.5 ${val === 'circle' ? 'bg-emerald-50/40' : val === 'triangle' ? 'bg-amber-50/60' : val === 'cross' ? 'bg-rose-50/60' : ''}`}>
+                                                                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                                                        <span className="text-sm font-bold text-slate-800">{item.label}</span>
+                                                                        <div className="flex items-center gap-2 flex-shrink-0">
+                                                                            <button type="button" disabled={disabledHat} onClick={() => setFormData(prev => ({ ...prev, [item.id]: 'circle' }))} className={`px-3.5 py-1.5 rounded-lg text-xs font-black border-2 transition-colors ${val === 'circle' ? 'bg-emerald-600 text-white border-emerald-700' : 'bg-white text-slate-600 border-slate-300 hover:bg-emerald-50'}`}>○</button>
+                                                                            <button type="button" disabled={disabledHat} onClick={() => setFormData(prev => ({ ...prev, [item.id]: 'triangle' }))} className={`px-3.5 py-1.5 rounded-lg text-xs font-black border-2 transition-colors ${val === 'triangle' ? 'bg-amber-500 text-white border-amber-600' : 'bg-white text-slate-600 border-slate-300 hover:bg-amber-50'}`}>△</button>
+                                                                            <button type="button" disabled={disabledHat} onClick={() => setFormData(prev => ({ ...prev, [item.id]: 'cross' }))} className={`px-3.5 py-1.5 rounded-lg text-xs font-black border-2 transition-colors ${val === 'cross' ? 'bg-rose-600 text-white border-rose-700' : 'bg-white text-slate-600 border-slate-300 hover:bg-rose-50'}`}>×</button>
+                                                                        </div>
                                                                     </div>
+                                                                    {val === 'triangle' && (
+                                                                        <div className="pl-2 sm:pl-4 pt-1">
+                                                                            <label className="block text-xs font-bold text-amber-900 mb-1">
+                                                                                △の理由を記載してください <span className="text-red-600">*必須</span>
+                                                                            </label>
+                                                                            <input
+                                                                                type="text"
+                                                                                name={reasonKey}
+                                                                                value={formData[reasonKey] || ''}
+                                                                                onChange={handleInputChange}
+                                                                                disabled={disabledHat}
+                                                                                placeholder="△を選択した具体的な理由・現在の状況を記載してください"
+                                                                                className="w-full p-2 border border-amber-400 rounded-lg text-xs sm:text-sm bg-white"
+                                                                            />
+                                                                        </div>
+                                                                    )}
                                                                 </div>
                                                             );
                                                         })}
                                                     </div>
 
+                                                    {p2HatCrossItems.length > 0 && (
+                                                        <div className="p-3 bg-rose-50 border border-rose-300 rounded-xl text-xs font-bold text-rose-800">
+                                                            ※「×」の項目（{p2HatCrossItems.map(i => i.label.split(' ')[0]).join('、')}）があるため提出できません。準備を整えてから再度チェックしてください。
+                                                        </div>
+                                                    )}
+
+                                                    {p2HatMissingReasonItems.length > 0 && (
+                                                        <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs font-bold text-amber-900">
+                                                            ※「△」を選択した項目（{p2HatMissingReasonItems.map(i => i.label.split(' ')[0]).join('、')}）の理由を入力してください。
+                                                        </div>
+                                                    )}
+
                                                     <div>
                                                         <label className="block text-xs font-bold text-slate-700 mb-1">
-                                                            △の状況補足・その他コメント
-                                                            {p2HatTriangleItems.length > 0 && <span className="ml-2 text-rose-600 font-black">※現在 △: {p2HatTriangleItems.map(i => i.label.split(' ')[0]).join('、')}</span>}
+                                                            その他・5者面談で相談したい事項（任意）
+                                                            {p2HatTriangleItems.length > 0 && <span className="ml-2 text-amber-700 font-black">※現在 △: {p2HatTriangleItems.map(i => i.label.split(' ')[0]).join('、')}</span>}
                                                         </label>
-                                                        <textarea name="p2_hatten_other" value={formData.p2_hatten_other || ''} onChange={handleInputChange} disabled={!canEdit('employee') && !isAdmin} placeholder="△がついた項目の状況補足や、5者面談で相談したい事項を記載してください" className="w-full p-3 border border-slate-300 rounded-lg h-20 text-sm bg-white"></textarea>
+                                                        <textarea name="p2_hatten_other" value={formData.p2_hatten_other || ''} onChange={handleInputChange} disabled={!canEdit('employee') && !isAdmin} placeholder="全体補足や、5者面談で相談したい事項を記載してください" className="w-full p-3 border border-slate-300 rounded-lg h-20 text-sm bg-white"></textarea>
                                                     </div>
 
                                                     {(canEdit('employee') || isAdmin) && (
@@ -4266,22 +4980,28 @@
                                                             </button>
                                                             <button
                                                                 type="button"
+                                                                disabled={!canSubmitP2Hat}
                                                                 onClick={() => {
                                                                     const nowStr = new Date().toLocaleString('ja-JP');
+                                                                    const itemsSummary = PHASE2_HATTEN_ITEMS.map(it => {
+                                                                        const st = formData[it.id];
+                                                                        const mark = st === 'circle' ? '○' : st === 'triangle' ? `△（理由: ${formData[`${it.id}_reason`] || ''}）` : '×';
+                                                                        return `${it.label}: ${mark}`;
+                                                                    }).join('\n');
                                                                     saveData({
                                                                         p2_hatten_emp_submitted: true,
-                                                                        contact_logs: [...(formData.contact_logs || []), { date: nowStr, text: `【Phase Ⅱ 発展期】業務内容チェック表および発展期達成項目（10項目）が本人より提出されました。`, author: `${currentUser?.name}`, role: currentRole }]
+                                                                        contact_logs: [...(formData.contact_logs || []), { date: nowStr, text: `【Phase Ⅱ 発展期】業務内容チェック表および発展期達成項目（10項目）が本人より提出されました（○:${PHASE2_HATTEN_ITEMS.length - p2HatTriangleItems.length}件 / △:${p2HatTriangleItems.length}件）。`, author: `${currentUser?.name}`, role: currentRole }]
                                                                     });
                                                                     const mgrEmail = usersList.find(u => u.id === formData.assigned_manager_id)?.email || formData.manager_email || '';
                                                                     setEmailDraft({
                                                                         to: mgrEmail,
                                                                         subject: `【就業支援ポータル】Phase Ⅱ 発展期達成項目・業務内容チェック表の提出 (${formData.name}さん)`,
-                                                                        body: `職制担当者 様\n\n${formData.name} さんから「Phase Ⅱ 発展期 達成項目チェック」および「業務内容チェック表」が提出されました。\n内容のご確認をお願いいたします。\n\n▼就業支援ポータル\n${getPortalUrl()}`,
+                                                                        body: `職制担当者 様\n\n${formData.name} さんから「Phase Ⅱ 発展期 達成項目チェック」および「業務内容チェック表」が提出されました。\n内容（△の理由補足を含む）のご確認をお願いいたします。\n\n■ 発展期 達成項目チェック：\n${itemsSummary}\n\n■ その他コメント：\n${formData.p2_hatten_other || 'なし'}\n\n▼就業支援ポータル\n${getPortalUrl()}`,
                                                                         onClose: () => {}
                                                                     });
                                                                     showToast("発展期チェック項目と業務内容チェック表を保存し、職制宛メール文面を作成しました。", "success");
                                                                 }}
-                                                                className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-full text-xs sm:text-sm shadow-sm"
+                                                                className={`px-6 py-2.5 font-bold rounded-full text-xs sm:text-sm shadow-sm ${canSubmitP2Hat ? 'bg-blue-600 hover:bg-blue-700 text-white' : 'bg-slate-300 text-slate-500 cursor-not-allowed'}`}
                                                             >
                                                                 業務内容チェック表・発展期達成項目を提出する
                                                             </button>
@@ -4368,7 +5088,7 @@
                                                                     </button>
                                                                     <button
                                                                         type="button"
-                                                                        disabled={!isP2HatAllClear || !formData.p2_hatten_mgr_ok || !formData.p2_hatten_ohp_ok}
+                                                                        disabled={!canSubmitP2Hat || !formData.p2_hatten_mgr_ok || !formData.p2_hatten_ohp_ok}
                                                                         onClick={() => {
                                                                             const empEmail = formData.emp_contact_email || '';
                                                                             const mgrEmail = usersList.find(u => u.id === formData.assigned_manager_id)?.email || formData.manager_email || '';
@@ -4379,11 +5099,11 @@
                                                                             setEmailDraft({
                                                                                 to: allTo,
                                                                                 subject: `【就業支援ポータル】5者面談セッティング・日程調整のお知らせ (${formData.name}さん)`,
-                                                                                body: `関係者各位（本人・産業医・職制・人事・保健師）\n\n${formData.name} さんのPhase Ⅱ（発展期）達成項目10項目がすべてクリアし、職制OK・保健師OKとなりました。\nつきましては、復職判定に向けた「5者面談」のセッティングをお願いいたします。\n\n■ 業務内容チェック表（本人回答）：\n${checkedWorks}\n補足: ${formData.wc_memo || 'なし'}\n\n■ 主治医コメント（直近）：\n${formData.report_doctor_comment || 'ポータル参照'}\n\n▼就業支援ポータル\n${getPortalUrl()}`,
+                                                                                body: `関係者各位（本人・産業医・職制・人事・保健師）\n\n${formData.name} さんのPhase Ⅱ（発展期）達成項目の確認が完了し、職制OK・保健師OKとなりました。\nつきましては、復職判定に向けた「5者面談」のセッティングをお願いいたします。\n\n■ 業務内容チェック表（本人回答）：\n${checkedWorks}\n補足: ${formData.wc_memo || 'なし'}\n\n■ 主治医意見：${formData.dr_fmt_opinion === 'possible' ? '就業が可能と考える' : formData.dr_fmt_opinion === 'concerned' ? '就業に懸念がある' : (formData.report_doctor_comment || 'ポータル参照')}\n\n▼就業支援ポータル\n${getPortalUrl()}`,
                                                                                 onClose: () => {}
                                                                             });
                                                                         }}
-                                                                        className={`w-full py-2.5 font-bold rounded-lg text-xs shadow-sm flex items-center justify-center gap-1.5 ${isP2HatAllClear && formData.p2_hatten_mgr_ok && formData.p2_hatten_ohp_ok ? 'bg-amber-600 hover:bg-amber-700 text-white' : 'bg-slate-300 text-slate-500 cursor-not-allowed'}`}
+                                                                        className={`w-full py-2.5 font-bold rounded-lg text-xs shadow-sm flex items-center justify-center gap-1.5 ${canSubmitP2Hat && formData.p2_hatten_mgr_ok && formData.p2_hatten_ohp_ok ? 'bg-amber-600 hover:bg-amber-700 text-white' : 'bg-slate-300 text-slate-500 cursor-not-allowed'}`}
                                                                     >
                                                                         <Calendar className="w-4 h-4"/> 5者面談セッティング関係者連絡・通知メール作成
                                                                     </button>
@@ -4751,8 +5471,8 @@
                         )}
                     </main>
 
-                    {/* PDF出力用非表示レイアウト */}
-                    <div className="print-only hidden print:block bg-white text-black p-8 text-sm">
+                    {/* PDF出力用非表示レイアウト（職場復帰支援プラン） */}
+                    <div className="print-return-plan print-only hidden print:block bg-white text-black p-8 text-sm">
                         <h1 className="text-2xl font-bold text-center border-b-2 border-black pb-4 mb-8">職場復帰支援プラン（判定・配慮事項 記録）</h1>
                         <div className="mb-8">
                             <h2 className="text-lg font-bold mb-2">1. 対象者情報</h2>
@@ -4805,12 +5525,121 @@
                             <p className="text-xs text-gray-500 mt-1">※本書類は要配慮個人情報を含みます。取り扱いには十分注意してください。</p>
                         </div>
                     </div>
+
+                    {/* A4印刷専用レイアウト：主治医提示用フォーマット（就業基準・主治医記入欄） */}
+                    <div className="doctor-format-print-only hidden bg-white text-black p-6 text-xs leading-relaxed">
+                        <h1 className="text-lg font-bold text-center border-b-2 border-black pb-2 mb-4">職場復帰に関する就業基準の確認および主治医意見書</h1>
+                        <div className="flex justify-between mb-3 text-xs">
+                            <div>対象従業員氏名：<span className="font-bold underline">{formData.name || '　　　　　　　'}</span>（所属：{formData.department || '　　　　'}）</div>
+                        </div>
+
+                        <div className="mb-4">
+                            <h2 className="font-bold text-sm bg-gray-100 border border-black px-2 py-1">■ 就業基準（個別の評価）</h2>
+                            <table className="w-full border-collapse border border-black text-xs">
+                                <thead>
+                                    <tr className="bg-gray-50">
+                                        <th className="border border-black p-1.5 text-left">就業基準項目</th>
+                                        <th className="border border-black p-1.5 w-36 text-center">個別評価</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {DOCTOR_WORK_CRITERIA_ITEMS.map((crit) => {
+                                        const cVal = formData[crit.id] || '';
+                                        return (
+                                            <tr key={crit.id}>
+                                                <td className="border border-black p-1.5 whitespace-pre-line">{crit.num} {crit.label}</td>
+                                                <td className="border border-black p-1.5 text-center font-bold">
+                                                    {cVal === 'circle' ? '☑○  □△  □×' : cVal === 'triangle' ? '□○  ☑△  □×' : cVal === 'cross' ? '□○  □△  ☑×' : '□○  □△  □×'}
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
+                                    <tr>
+                                        <td className="border border-black p-1.5 whitespace-pre-wrap">
+                                            7) その他：（ {formData.dr_crit_7_company_note || '　　　　　　　　　　　　　　'} ）
+                                        </td>
+                                        <td className="border border-black p-1.5 text-center font-bold">
+                                            {formData.dr_crit_7 === 'circle' ? '☑○  □△  □×' : formData.dr_crit_7 === 'triangle' ? '□○  ☑△  □×' : formData.dr_crit_7 === 'cross' ? '□○  □△  ☑×' : '□○  □△  □×'}
+                                        </td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+
+                        <div className="border border-black p-3 space-y-3">
+                            <h2 className="font-bold text-sm border-b border-black pb-1">■ 主治医記入欄</h2>
+                            <div><span className="font-bold">診断名：</span>{formData.dr_fmt_diagnosis || '__________________________________________________'}</div>
+                            <div>
+                                <span className="font-bold block">治療・処方内容：</span>
+                                <div className="min-h-[38px] border-b border-dotted border-gray-400 whitespace-pre-wrap">{formData.dr_fmt_treatment || ''}</div>
+                            </div>
+                            <div>
+                                <span className="font-bold">今後の見通し：</span>
+                                <span className="ml-2">{formData.dr_fmt_visit_plan === 'unnecessary' ? '☑' : '□'} 通院 不要</span>
+                                <span className="ml-4">
+                                    {formData.dr_fmt_visit_plan === 'necessary' ? '☑' : '□'} 通院 要（頻度：
+                                    {formData.dr_fmt_visit_freq_type === 'weekly' ? ` ${formData.dr_fmt_visit_freq_weeks || '　'}週間に1回 ` : ' 　週間に1回 '} /
+                                    {formData.dr_fmt_visit_freq_type === 'monthly' ? ` ${formData.dr_fmt_visit_freq_months || '○'}か月に1回 ` : ' ○か月に1回 '} /
+                                    その他({formData.dr_fmt_visit_freq_type === 'other' ? formData.dr_fmt_visit_freq_other : '　　　　　'})）
+                                </span>
+                            </div>
+                            <div>
+                                <span className="font-bold">主治医意見：</span>
+                                <span className="ml-2">{formData.dr_fmt_opinion === 'possible' ? '☑' : '□'} 就業が可能と考える</span>
+                                <span className="ml-4">{formData.dr_fmt_opinion === 'concerned' ? '☑' : '□'} 就業に懸念がある</span>
+                                <p className="text-[10px] text-gray-700 mt-0.5">※なお、上記の総合的な意見と上記の個別の評価について、不整合があると判断される場合については、原則として再度確認ができるまでの間については、復帰判定については保留にするものとします。</p>
+                            </div>
+                            <div>
+                                <span className="font-bold">復帰にあたり、留意すべき事項：</span>
+                                <span className="ml-2">{formData.dr_fmt_precaution === 'none' ? '☑' : '□'} 特になし</span>
+                                <span className="ml-4">{formData.dr_fmt_precaution === 'yes' ? '☑' : '□'} 留意すべき事項あり（症状固定の場合はその旨記載願います）</span>
+                                <p className="text-[10px] text-gray-700 mt-0.5">※但し、留意すべき事項が本来の期待役割に見合う労働提供を妨げると判断した場合には、引き続き療養を指示することがあります。</p>
+                                <div className="mt-1 border border-black p-2 min-h-[56px] whitespace-pre-wrap">{formData.dr_fmt_comment || ''}</div>
+                            </div>
+                            <div className="pt-2 space-y-1.5">
+                                <p>上記の通り意見致します。</p>
+                                <p className="pl-4">{formData.dr_fmt_sign_year || '　　　　'} 年 {formData.dr_fmt_sign_month || '　　'} 月 {formData.dr_fmt_sign_day || '　　'} 日</p>
+                                <p className="pl-4">医療機関所在地：{formData.dr_fmt_clinic_address || '____________________________________________'}</p>
+                                <p className="pl-4">医療機関名：{formData.dr_fmt_clinic_name || '________________________________________________'}</p>
+                                <p className="pl-4">医師氏名：{formData.dr_fmt_doctor_name || '__________________________________________'}　印</p>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             );
         }
 
         const root = createRoot(document.getElementById('root'));
         root.render(<HealthSupportPortal/>);
+    </script>
+
+    <script>
+        (function () {
+            const mountPortal = () => {
+                try {
+                    const jsxSourceEl = document.getElementById('portal-jsx-source');
+                    if (!jsxSourceEl || !window.Babel) return;
+                    const compiled = window.Babel.transform(jsxSourceEl.textContent, {
+                        sourceType: 'module',
+                        presets: [['react', { runtime: 'classic' }]],
+                        compact: true,
+                        comments: false,
+                        generatorOpts: { compact: true, comments: false }
+                    }).code;
+                    const moduleScript = document.createElement('script');
+                    moduleScript.type = 'module';
+                    moduleScript.textContent = compiled;
+                    document.head.appendChild(moduleScript);
+                } catch (err) {
+                    console.error('Portal JSX compile error:', err);
+                }
+            };
+            if (window.Babel) {
+                mountPortal();
+            } else {
+                window.addEventListener('DOMContentLoaded', mountPortal);
+            }
+        })();
     </script>
 </body>
 </html>
