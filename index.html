@@ -265,6 +265,13 @@
 
         const LIFE_HOURS = Array.from({ length: 18 }, (_, i) => i + 6);
 
+        const DECISION_NOTICE_STATUS_MAP = {
+            none: { label: '未発行', shortLabel: '未発行', cls: 'bg-slate-100 text-slate-600 border-slate-300' },
+            ohp_uploaded: { label: '① 健康支援UP済（人事G 瀧沢さん確認待ち）', shortLabel: '決定通知: 人事G確認待ち', cls: 'bg-purple-100 text-purple-900 border-purple-300' },
+            hr_uploaded: { label: '② 人事G会社判断UP済（関係者メール送付待ち）', shortLabel: '決定通知: 全員送付待ち', cls: 'bg-blue-100 text-blue-900 border-blue-300' },
+            completed: { label: '③ 関係者全員送付・写し保管完了', shortLabel: '決定通知: 送付・保管完了', cls: 'bg-emerald-100 text-emerald-900 border-emerald-300' }
+        };
+
         const MASTER_ADMIN_EMAIL = "yuuto.kanamori.ma@mcgc.com";
         const KENKOSHIEN_SHARED_EMAIL = "MCJP-MBX-MCC_JINJI_KENKOSHIEN_TOYAMA@mchcgr.com";
         const POWERAPPS_PORTAL_URL = "https://apps.powerapps.com/play/e/b538994a-312f-ec1c-8dd5-12e949e734b3/a/88ecf017-1af5-4ce9-a160-d18c1ee16538?tenantId=4c321fca-b3bc-4df6-b1da-a7c90c3dc546&hint=94ce9736-b218-48e4-b300-5723a2a9ae47&sourcetime=1771479509909&source=portal";
@@ -364,6 +371,47 @@
             if (!d) return '';
             d.setDate(d.getDate() + days);
             return formatDateObj(d);
+        };
+
+        const formatMonthDayJP = (dateStr) => {
+            const d = parseDateStr(dateStr);
+            if (!d) return '○月○日';
+            return `${d.getMonth() + 1}月${d.getDate()}日`;
+        };
+
+        const buildOhpToHrDecisionEmail = ({ meetingDateStr, department, empName, effectiveDateStr, judgmentText, meetingTypeLabel, docFileName }) => {
+            const mDate = formatMonthDayJP(meetingDateStr);
+            const eDate = formatMonthDayJP(effectiveDateStr);
+            const deptPrefix = department ? `${department}　` : '';
+            const targetName = empName ? `${empName}さん` : '対象者さん';
+            return `TO　人事G　瀧沢さん
+CC　川副さん
+
+いつもお世話になっております。
+${mDate}に、${deptPrefix}${targetName}の${meetingTypeLabel || '就業上の制限解除の検討会'}を実施し、
+${eDate}～${judgmentText || '通常勤務可能（現場復帰可能）'}と判断されました。
+詳細は添付PDF${docFileName ? `（${docFileName}）` : ''}をご確認下さい。
+※健康管理システムが変更となりPDFでのやり取りが可能となりました。
+　PDFは設定不要となったので、設定していません。
+
+【就業措置に関する決定通知のフローについて補足】
+1.添付PDFをご確認頂き、産業医からの決定通知を受け、会社としてどのような就業措置とられるのかをチェックし、措置期間、発行人事元の代表者名の記入をお願いします。
+２．最後に、人事G瀧沢さんが確認されたPDFは、ご本人、川副さん、人事G、健康支援までメールで送って下さい。
+★お忙しいところ、大変恐縮ですがこのＰＤＦを写しとして保管する必要があるので、必ず送って下さい。
+
+▼就業支援ポータル（PDF確認・会社判断記載PDFアップロード）
+${POWERAPPS_PORTAL_URL}
+
+。.。・.。+☆☆+。.。・.。+☆☆+。.。・.。+☆☆+。.。・.。+☆☆+
+人事グループ　健康支援センター
+保健師　飯山　志帆
+携帯：080-8632-4650
+★みんなの「Well-being」を支援するグッドネイバーです
+
+プレハブ小屋のグッドネイバーの活動はこちらからどうぞ
+⇓　⇓　⇓
+https://onl.sc/Z4szEuA
+。.。・.。+☆☆+。.。・.。+☆☆+。.。・.。+☆☆+。.。・.。+☆☆+`;
         };
 
         const isWorkdayJapan = (dateStr, companyHolidays = {}) => {
@@ -543,6 +591,12 @@
             const [hrTakizawaFile, setHrTakizawaFile] = useState(null);
             const [isUploadingHrTakizawa, setIsUploadingHrTakizawa] = useState(false);
 
+            // --- Phase Ⅲ 制限解除・措置変更時 決定通知アップロードステート ---
+            const [p3OhpDecisionFile, setP3OhpDecisionFile] = useState(null);
+            const [isUploadingP3OhpDecision, setIsUploadingP3OhpDecision] = useState(false);
+            const [p3HrTakizawaFile, setP3HrTakizawaFile] = useState(null);
+            const [isUploadingP3HrTakizawa, setIsUploadingP3HrTakizawa] = useState(false);
+
             // --- 傷病手当金 申請・FAX管理表モーダルステート ---
             const [showShobyoModal, setShowShobyoModal] = useState(false);
             const [shobyoUploadPeriodStart, setShobyoUploadPeriodStart] = useState('');
@@ -588,8 +642,12 @@
                 setInterviewDates({ date1: '', time1: '10:00', date2: '', time2: '14:00', date3: '', time3: '16:00' });
             };
 
-            const openMailClient = (to, subject, body) => {
-                const mailtoLink = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+            const openMailClient = (to, subject, body, cc = '') => {
+                const params = [];
+                if (cc) params.push(`cc=${encodeURIComponent(cc)}`);
+                params.push(`subject=${encodeURIComponent(subject)}`);
+                params.push(`body=${encodeURIComponent(body)}`);
+                const mailtoLink = `mailto:${encodeURIComponent(to || '')}?${params.join('&')}`;
                 window.location.href = mailtoLink;
             };
 
@@ -861,7 +919,7 @@
                         { id: 'd2', empId: '10002', name: '佐藤 花子', department: '総務部', hire_date: '2019-04-01', phase: 1, assigned_manager_id: roleId === 'manager' ? `demo_${roleId}` : 'u2', symptom: '適応障害', lastUpdated: now - (7 * 86400000) }, 
                         { id: 'd3', empId: '10003', name: '鈴木 一郎', department: '製造部', hire_date: '2012-04-01', phase: 2, interview_requested: 'doctor', lastUpdated: now }, 
                         { id: 'd4', empId: '10004', name: '高橋 健太', department: '開発部', hire_date: '2021-04-01', phase: 3, pg_step: 2.1, p2_tenkai_patterns: ['A', 'C'], assigned_manager_id: roleId === 'manager' ? `demo_${roleId}` : 'u2', sim_start_date: formatDateObj(new Date()), sim_end_date: addDaysToDateStr(formatDateObj(new Date()), 90), sim_paid_leave: 20, sim_life_support: 5, lastUpdated: now },
-                        { id: 'd5', empId: '10005', name: '伊藤 美咲', department: '人事部', hire_date: '2015-04-01', phase: 4, emp_q1: '4', mgr_q1: '2', p2_m5_restriction: 'yes', p2_m5_restriction_detail: '残業禁止・重量物5kg以下', p2_m5_restriction_end: '2027-01-31', p2_m5_return_date: '2026-12-01', p2_m5_followup_date: '2026-12-15', p2_m5_followup_time: '14:00', p2_m5_use_followsheet: 'yes', lastUpdated: now }, 
+                        { id: 'd5', empId: '10005', name: '伊藤 美咲', department: '人事部', hire_date: '2015-04-01', phase: 4, emp_q1: '4', mgr_q1: '2', p2_m5_meeting_date: '2026-11-25', p2_m5_return_ok: 'conditional', p2_m5_return_comment: '復職後1ヶ月は残業禁止・重量物制限の条件付きで復職可', p2_m5_restriction: 'yes', p2_m5_restriction_detail: '残業禁止・重量物5kg以下', p2_m5_restriction_end: '2027-01-31', p2_m5_return_date: '2026-12-01', p2_m5_followup_needed: 'yes', p2_m5_followup_date: '2026-12-15', p2_m5_followup_time: '14:00', p2_m5_use_followsheet: 'yes', p2_decision_notice_status: 'completed', lastUpdated: now }, 
                     ]);
                 }
             };
@@ -1371,19 +1429,24 @@
                 return false;
             };
             const hasEvalGap = checkEvaluationGap();
+            const isFollowSheetRequired = formData.p2_m5_use_followsheet !== 'no';
+            const isFollowSheetAllAnswered = ['1', '2', '3'].every(q => Boolean(formData[`emp_q${q}`]) && Boolean(formData[`mgr_q${q}`]));
+            const isFollowSheetMatched = isFollowSheetAllAnswered && !hasEvalGap;
 
             const handleExportCSV = () => {
                 let csvContent = "\uFEFFデータ項目,入力値\n";
                 Object.keys(formData).forEach(key => {
-                    if (['contact_logs', 'sim_patterns', 'shobyo_applications', 'medical_certificates', 'p2_life_records', 'p2_ohp_decision_doc', 'p2_hr_final_decision_doc', 'p2_tenkai_patterns', 'p2_tenkai_custom_checks'].includes(key)) return; 
-                    let val = formData[key] || '';
-                    if (typeof val === 'string') { val = val.replace(/"/g, '""'); if (val.search(/("|,|\n)/g) >= 0) val = `"${val}"`; }
-                    csvContent += `${key},${val}\n`;
+                    if (['contact_logs', 'sim_patterns', 'shobyo_applications', 'medical_certificates', 'p2_life_records', 'p2_ohp_decision_doc', 'p2_hr_final_decision_doc', 'p2_tenkai_patterns', 'p2_tenkai_custom_checks', 'p3_followup_history', 'p3_ohp_decision_doc', 'p3_hr_final_decision_doc'].includes(key)) return;
+                    let val = String(formData[key] ?? '').replace(/"/g, '""').replace(/\r?\n/g, ' ');
+                    csvContent += `"${key}","${val}"\n`;
                 });
+                const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
                 const link = document.createElement('a');
-                link.href = URL.createObjectURL(new Blob([csvContent], { type: "text/csv;charset=utf-8;" }));
-                link.download = `data_${formData.empId || 'unknown'}_${formData.name || 'unknown'}.csv`;
-                document.body.appendChild(link); link.click(); document.body.removeChild(link);
+                link.href = URL.createObjectURL(blob);
+                link.download = `case_${formData.empId || 'data'}_${formatDateObj(new Date())}.csv`;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
             };
 
             const compressImageToDataUrl = (file) => {
@@ -1774,7 +1837,7 @@
                 }
             };
 
-            // --- Phase Ⅱ 発展期 決定通知アップロードリレー ハンドラ ---
+            // --- Phase Ⅱ 発展期（職場復帰判定会議後）＆ Phase Ⅲ 決定通知アップロードリレー ハンドラ ---
             const handleUploadOhpDecisionNotice = async () => {
                 if (!ohpDecisionFile) { showToast("健康支援で発行する「就業措置に関する決定通知」を選択してください。", "warning"); return; }
                 setIsUploadingOhpDecision(true);
@@ -1783,20 +1846,39 @@
                     const { downloadUrl, storagePath } = await uploadPortalFile(`decision_notices/${caseId}`, ohpDecisionFile);
                     const nowStr = new Date().toLocaleString('ja-JP');
                     const docInfo = { fileName: ohpDecisionFile.name, downloadUrl, storagePath, uploadedAt: nowStr, uploadedBy: `${currentUser?.name} (${currentRoleLabel})` };
-                    const logText = `【就業措置に関する決定通知（健康支援）アップロード】${ohpDecisionFile.name} がアップロードされました（人事Gへ通知）。`;
+                    const logText = `【就業措置に関する決定通知（健康支援）アップロード】職場復帰判定会議の結果に基づき ${ohpDecisionFile.name} がアップロードされました（ステータス：人事G 瀧沢さん確認待ち）。`;
                     await saveData({
                         id: caseId,
                         p2_ohp_decision_doc: docInfo,
+                        p2_decision_notice_status: 'ohp_uploaded',
                         contact_logs: [...(formData.contact_logs || []), { date: nowStr, text: logText, author: 'システム', role: 'system' }]
                     });
 
-                    const hrEmails = getEmailsByRole('admin');
-                    const subject = `【就業支援ポータル】就業措置に関する決定通知のアップロード・会社判断依頼 (${formData.name}さん)`;
-                    const body = `人事G メンバー各位（瀧沢様）\n\n5者面談の結果に基づき、健康支援より「就業措置に関する決定通知（${ohpDecisionFile.name}）」をアップロードいたしました。\nポータルより内容をご確認のうえ、会社の判断を入力し「（会社判断を記載した）就業措置に関する決定通知」のアップロードをお願いいたします。\n\n■ 対象者：${formData.name}（${formData.department || ''}）\n■ 復職可否・復職日：${formData.p2_m5_return_ok === 'yes' ? `復職可（${formData.p2_m5_return_date || '未指定'}）` : '未確定'}\n■ 就業制限：${formData.p2_m5_restriction === 'yes' ? `あり（${formData.p2_m5_restriction_detail || ''} / 解除予定: ${formData.p2_m5_restriction_end || '未定'}）` : 'なし'}\n\n▼就業支援ポータル\n${getPortalUrl()}`;
+                    const toTakizawa = (formData.decision_to_takizawa_email || '').trim() || getEmailsByRole('admin');
+                    const mgrEmail = usersList.find(u => u.id === formData.assigned_manager_id)?.email || formData.manager_email || '';
+                    const ccKawasoe = (formData.decision_cc_kawasoe_email || '').trim() || mgrEmail;
+                    const judgmentText = formData.p2_m5_return_ok === 'conditional'
+                        ? `条件付復職可能${formData.p2_m5_restriction === 'yes' && formData.p2_m5_restriction_detail ? `（${formData.p2_m5_restriction_detail}）` : ''}`
+                        : formData.p2_m5_return_ok === 'no'
+                            ? '復職不可（療養継続）'
+                            : (formData.p2_m5_restriction === 'yes'
+                                ? `復職可能（就業制限あり：${formData.p2_m5_restriction_detail || ''}）`
+                                : '通常勤務可能（現場復帰可能）');
+
+                    const subject = `【就業措置に関する決定通知】職場復帰判定会議結果のご連絡（${formData.department ? `${formData.department} ` : ''}${formData.name || '対象者'}さん）`;
+                    const body = buildOhpToHrDecisionEmail({
+                        meetingDateStr: formData.p2_m5_meeting_date || formatDateObj(new Date()),
+                        department: formData.department || '',
+                        empName: formData.name || '',
+                        effectiveDateStr: formData.p2_m5_return_date || '',
+                        judgmentText,
+                        meetingTypeLabel: '職場復帰判定会議',
+                        docFileName: ohpDecisionFile.name
+                    });
 
                     setOhpDecisionFile(null);
-                    setEmailDraft({ to: hrEmails, subject, body, onClose: () => {} });
-                    showToast("決定通知をアップロードし、人事Gメンバー宛の通知メール文面を作成しました！", "success");
+                    setEmailDraft({ to: toTakizawa, cc: ccKawasoe, subject, body, onClose: () => {} });
+                    showToast("決定通知をアップロードし、人事G瀧沢さん（CC:川副さん）宛のメール文面を作成しました！", "success");
                 } catch (err) {
                     showToast("ファイルのアップロードに失敗しました。", "error");
                 } finally {
@@ -1806,7 +1888,7 @@
 
             const handleUploadHrTakizawaDecisionNotice = async () => {
                 if (!(formData.p2_hr_company_judgment || '').trim()) {
-                    showToast("会社の判断内容を入力してください。", "warning");
+                    showToast("会社の判断内容（就業措置・措置期間・代表者名など）を入力してください。", "warning");
                     return;
                 }
                 if (!hrTakizawaFile) {
@@ -1819,30 +1901,185 @@
                     const { downloadUrl, storagePath } = await uploadPortalFile(`decision_notices/${caseId}`, hrTakizawaFile);
                     const nowStr = new Date().toLocaleString('ja-JP');
                     const docInfo = { fileName: hrTakizawaFile.name, downloadUrl, storagePath, uploadedAt: nowStr, uploadedBy: `${currentUser?.name} (人事G)` };
-                    const logText = `【（会社判断記載）就業措置に関する決定通知 アップロード完了】人事G（${currentUser?.name}）が会社判断を入力し、決定通知（${hrTakizawaFile.name}）をアップロードしました（関係者全員へ通知）。`;
+                    const logText = `【（会社判断記載）就業措置に関する決定通知 アップロード】人事G（${currentUser?.name}）が会社判断を入力し、決定通知（${hrTakizawaFile.name}）をアップロードしました。`;
                     await saveData({
                         id: caseId,
                         p2_hr_final_decision_doc: docInfo,
+                        p2_decision_notice_status: 'hr_uploaded',
                         contact_logs: [...(formData.contact_logs || []), { date: nowStr, text: logText, author: 'システム', role: 'system' }]
                     });
 
                     const empEmail = formData.emp_contact_email || '';
                     const mgrEmail = usersList.find(u => u.id === formData.assigned_manager_id)?.email || formData.manager_email || '';
+                    const kawasoeEmail = (formData.decision_cc_kawasoe_email || '').trim();
                     const ohpEmails = getEmailsByRole('ohp');
                     const hrEmails = getEmailsByRole('admin');
-                    const allRecipients = Array.from(new Set([empEmail, mgrEmail, ...ohpEmails.split(','), ...hrEmails.split(',')].filter(Boolean))).join(',');
+                    const allRecipients = Array.from(new Set([empEmail, kawasoeEmail, mgrEmail, ...ohpEmails.split(','), ...hrEmails.split(',')].filter(Boolean))).join(',');
 
-                    const subject = `【就業支援ポータル】就業措置に関する決定通知（会社判断確定）のお知らせ (${formData.name}さん)`;
-                    const body = `関係者全員 各位（本人・職制・保健師・産業医・人事G）\n\n${formData.name} 様の5者面談および会社の最終判断を踏まえ、「（会社判断を記載した）就業措置に関する決定通知」をポータルへアップロードいたしました。\n内容をご確認のうえ、Phase Ⅲ（復職後フォロー期）への移行をお願いいたします。\n\n■ 会社判断：\n${formData.p2_hr_company_judgment}\n\n■ 復職予定日：${formData.p2_m5_return_date || '未指定'}\n■ 就業上の制限事項：${formData.p2_m5_restriction === 'yes' ? `${formData.p2_m5_restriction_detail || 'あり'}（解除予定日: ${formData.p2_m5_restriction_end || '未定'}）` : '制限なし'}\n■ 復職後面談予定：${formData.p2_m5_followup_needed === 'yes' ? `${formData.p2_m5_followup_date || ''} ${formData.p2_m5_followup_time || ''}` : '不要'}\n\n▼就業支援ポータル\n${getPortalUrl()}`;
+                    const returnStatusLabel = formData.p2_m5_return_ok === 'conditional' ? '条件付復職可' : formData.p2_m5_return_ok === 'yes' ? '復職可' : '復職不可（療養継続）';
+                    const subject = `【就業措置に関する決定通知（会社判断確定）】送付および写し保管のお願い（${formData.department ? `${formData.department} ` : ''}${formData.name || '対象者'}さん）`;
+                    const body = `ご本人・川副さん・職制・人事G・健康支援センター 各位\n\nいつもお世話になっております。\n${formData.name} 様の職場復帰判定会議および会社の判断を踏まえ、「（会社判断を記載した）就業措置に関する決定通知（${hrTakizawaFile.name}）」をポータルへアップロードいたしました。\n※写しとして保管が必要となりますので、添付PDF（または下記ポータル内の決定通知PDF）を必ずご確認・保管ください。\n\n■ 復職判定区分：${returnStatusLabel}${formData.p2_m5_return_comment ? `（${formData.p2_m5_return_comment}）` : ''}\n■ 復職予定日：${formData.p2_m5_return_date || '未指定'}\n■ 会社判断・就業措置内容：${formData.p2_hr_company_judgment}\n■ 措置期間：${formData.p2_hr_measure_period || (formData.p2_m5_restriction_end ? `〜${formData.p2_m5_restriction_end}` : '記載参照')}\n■ 発行人事元 代表者名：${formData.p2_hr_rep_name || 'PDF記載参照'}\n■ 復職後初回面談予定：${formData.p2_m5_followup_date || '別途調整'} ${formData.p2_m5_followup_time || ''}\n\n▼就業支援ポータル\n${getPortalUrl()}`;
 
                     setHrTakizawaFile(null);
                     setEmailDraft({ to: allRecipients, subject, body, onClose: () => {} });
-                    showToast("会社判断入りの決定通知をアップロードし、関係者全員宛の通知メール文面を作成しました！", "success");
+                    showToast("会社判断入りの決定通知をアップロードし、ご本人・川副さん・人事G・健康支援宛のメール文面を作成しました！", "success");
                 } catch (err) {
                     showToast("ファイルのアップロードに失敗しました。", "error");
                 } finally {
                     setIsUploadingHrTakizawa(false);
                 }
+            };
+
+            const handleUploadP3OhpDecisionNotice = async () => {
+                if (!p3OhpDecisionFile) { showToast("健康支援で発行する「就業措置に関する決定通知（制限解除等）」を選択してください。", "warning"); return; }
+                setIsUploadingP3OhpDecision(true);
+                try {
+                    const caseId = formData.id || `case_${Date.now()}`;
+                    const { downloadUrl, storagePath } = await uploadPortalFile(`decision_notices_p3/${caseId}`, p3OhpDecisionFile);
+                    const nowStr = new Date().toLocaleString('ja-JP');
+                    const docInfo = { fileName: p3OhpDecisionFile.name, downloadUrl, storagePath, uploadedAt: nowStr, uploadedBy: `${currentUser?.name} (${currentRoleLabel})` };
+                    const logText = `【Phase Ⅲ 就業措置に関する決定通知（健康支援）アップロード】${p3OhpDecisionFile.name} がアップロードされました（ステータス：人事G 瀧沢さん確認待ち）。`;
+                    await saveData({
+                        id: caseId,
+                        p3_ohp_decision_doc: docInfo,
+                        p3_decision_notice_status: 'ohp_uploaded',
+                        contact_logs: [...(formData.contact_logs || []), { date: nowStr, text: logText, author: 'システム', role: 'system' }]
+                    });
+
+                    const toTakizawa = (formData.decision_to_takizawa_email || '').trim() || getEmailsByRole('admin');
+                    const mgrEmail = usersList.find(u => u.id === formData.assigned_manager_id)?.email || formData.manager_email || '';
+                    const ccKawasoe = (formData.decision_cc_kawasoe_email || '').trim() || mgrEmail;
+
+                    const resType = formData.p3_restriction_result || 'lifted';
+                    const meetingTypeLabel = resType === 'permanent_ng' ? '就業上の措置に関する検討会' : '就業上の制限解除の検討会';
+                    const judgmentText = resType === 'permanent_ng'
+                        ? `恒久的就業制限（NG業務：${formData.p3_permanent_ng_work || '詳細はPDF参照'}）`
+                        : resType === 'continued'
+                            ? `就業制限継続（${formData.p3_continued_detail || '詳細はPDF参照'}）`
+                            : (formData.p3_lifted_label || '通常勤務可能（現場復帰可能）');
+
+                    const subject = `【就業措置に関する決定通知】${meetingTypeLabel}結果のご連絡（${formData.department ? `${formData.department} ` : ''}${formData.name || '対象者'}さん）`;
+                    const body = buildOhpToHrDecisionEmail({
+                        meetingDateStr: formData.p3_meeting_date || formatDateObj(new Date()),
+                        department: formData.department || '',
+                        empName: formData.name || '',
+                        effectiveDateStr: formData.p3_lifted_effective_date || formatDateObj(new Date()),
+                        judgmentText,
+                        meetingTypeLabel,
+                        docFileName: p3OhpDecisionFile.name
+                    });
+
+                    setP3OhpDecisionFile(null);
+                    setEmailDraft({ to: toTakizawa, cc: ccKawasoe, subject, body, onClose: () => {} });
+                    showToast("Phase Ⅲの決定通知をアップロードし、ご指定ひな型のメール文面を作成しました！", "success");
+                } catch (err) {
+                    showToast("ファイルのアップロードに失敗しました。", "error");
+                } finally {
+                    setIsUploadingP3OhpDecision(false);
+                }
+            };
+
+            const handleUploadP3HrTakizawaDecisionNotice = async () => {
+                if (!(formData.p3_hr_company_judgment || '').trim()) {
+                    showToast("会社の判断内容（制限解除・措置内容など）を入力してください。", "warning");
+                    return;
+                }
+                if (!p3HrTakizawaFile) {
+                    showToast("「（会社判断を記載した）就業措置に関する決定通知」を選択してください。", "warning");
+                    return;
+                }
+                setIsUploadingP3HrTakizawa(true);
+                try {
+                    const caseId = formData.id || `case_${Date.now()}`;
+                    const { downloadUrl, storagePath } = await uploadPortalFile(`decision_notices_p3/${caseId}`, p3HrTakizawaFile);
+                    const nowStr = new Date().toLocaleString('ja-JP');
+                    const docInfo = { fileName: p3HrTakizawaFile.name, downloadUrl, storagePath, uploadedAt: nowStr, uploadedBy: `${currentUser?.name} (人事G)` };
+                    const logText = `【Phase Ⅲ（会社判断記載）就業措置に関する決定通知 アップロード】人事G（${currentUser?.name}）が確認済PDF（${p3HrTakizawaFile.name}）をアップロードしました。`;
+                    await saveData({
+                        id: caseId,
+                        p3_hr_final_decision_doc: docInfo,
+                        p3_decision_notice_status: 'hr_uploaded',
+                        contact_logs: [...(formData.contact_logs || []), { date: nowStr, text: logText, author: 'システム', role: 'system' }]
+                    });
+
+                    const empEmail = formData.emp_contact_email || '';
+                    const mgrEmail = usersList.find(u => u.id === formData.assigned_manager_id)?.email || formData.manager_email || '';
+                    const kawasoeEmail = (formData.decision_cc_kawasoe_email || '').trim();
+                    const ohpEmails = getEmailsByRole('ohp');
+                    const hrEmails = getEmailsByRole('admin');
+                    const allRecipients = Array.from(new Set([empEmail, kawasoeEmail, mgrEmail, ...ohpEmails.split(','), ...hrEmails.split(',')].filter(Boolean))).join(',');
+
+                    const subject = `【就業措置に関する決定通知（制限解除・会社判断確定）】写し送付のお知らせ（${formData.department ? `${formData.department} ` : ''}${formData.name || '対象者'}さん）`;
+                    const body = `ご本人・川副さん・職制・人事G・健康支援センター 各位\n\nいつもお世話になっております。\n${formData.name} 様の復職後面談（検討会）結果を受け、会社判断を記載した「就業措置に関する決定通知（${p3HrTakizawaFile.name}）」を送付いたします。\n※写しとして保管が必要となりますので、必ずご確認ください。\n\n■ 会社判断・措置内容：${formData.p3_hr_company_judgment}\n■ 措置期間 / 適用開始日：${formData.p3_hr_measure_period || (formData.p3_lifted_effective_date ? `${formData.p3_lifted_effective_date}〜` : 'PDF記載参照')}\n■ 発行人事元 代表者名：${formData.p3_hr_rep_name || 'PDF記載参照'}\n\n▼就業支援ポータル\n${getPortalUrl()}`;
+
+                    setP3HrTakizawaFile(null);
+                    setEmailDraft({ to: allRecipients, subject, body, onClose: () => {} });
+                    showToast("会社判断確認済PDFをアップロードし、関係者全員宛のメール文面を作成しました！", "success");
+                } catch (err) {
+                    showToast("ファイルのアップロードに失敗しました。", "error");
+                } finally {
+                    setIsUploadingP3HrTakizawa(false);
+                }
+            };
+
+            const handleRepeatFollowupRound = () => {
+                if (!formData.p3_next_meeting_date) {
+                    showToast("再フォローを実施するため、「次回面談予定日」を入力してください。", "warning");
+                    return;
+                }
+                const nowStr = new Date().toLocaleString('ja-JP');
+                const historyList = formData.p3_followup_history || [];
+                const roundNum = historyList.length + 1;
+                const entry = {
+                    id: `fup_${Date.now()}`,
+                    round: roundNum,
+                    savedAt: nowStr,
+                    meetingDate: formData.p3_meeting_date || formatDateObj(new Date()),
+                    scheduledSlot: `${formData.p2_m5_followup_date || ''} ${formData.p2_m5_followup_time || ''}`.trim(),
+                    usedFollowSheet: isFollowSheetRequired,
+                    empScores: { q1: formData.emp_q1 || '-', q2: formData.emp_q2 || '-', q3: formData.emp_q3 || '-' },
+                    mgrScores: { q1: formData.mgr_q1 || '-', q2: formData.mgr_q2 || '-', q3: formData.mgr_q3 || '-' },
+                    matched: isFollowSheetMatched,
+                    empComment: formData.emp_comment || '',
+                    mgrComment: formData.mgr_comment || '',
+                    restrictionResult: formData.p3_restriction_result || 'continued',
+                    meetingMemo: formData.p3_meeting_memo || '',
+                    nextSlot: `${formData.p3_next_meeting_date} ${formData.p3_next_meeting_time || '10:00'}`
+                };
+
+                const nextRestrictionDetail = (formData.p3_restriction_result === 'continued' && formData.p3_continued_detail)
+                    ? formData.p3_continued_detail
+                    : formData.p2_m5_restriction_detail;
+
+                const logText = `【Phase Ⅲ 第${roundNum}回フォロー記録保存 → 再フォロー設定】第${roundNum + 1}回のフォローシート実施および次回面談（${entry.nextSlot}）が設定されました。`;
+                saveData({
+                    p3_followup_history: [...historyList, entry],
+                    p2_m5_use_followsheet: 'yes',
+                    p2_m5_followup_needed: 'yes',
+                    p2_m5_followup_date: formData.p3_next_meeting_date,
+                    p2_m5_followup_time: formData.p3_next_meeting_time || '10:00',
+                    p2_m5_restriction_detail: nextRestrictionDetail,
+                    condition_text: formData.p3_restriction_result === 'lifted' ? '' : nextRestrictionDetail,
+                    emp_q1: '', emp_q2: '', emp_q3: '',
+                    mgr_q1: '', mgr_q2: '', mgr_q3: '',
+                    emp_comment: '', mgr_comment: '',
+                    p3_followsheet_checked: false,
+                    p3_meeting_memo: '',
+                    p3_next_meeting_date: '',
+                    contact_logs: [...(formData.contact_logs || []), { date: nowStr, text: logText, author: `${currentUser?.name} (${currentRoleLabel})`, role: currentRole }]
+                });
+
+                const empEmail = formData.emp_contact_email || '';
+                const mgrEmail = usersList.find(u => u.id === formData.assigned_manager_id)?.email || formData.manager_email || '';
+                const ohpEmails = getEmailsByRole('ohp');
+                const toAll = Array.from(new Set([empEmail, mgrEmail, ...ohpEmails.split(',')].filter(Boolean))).join(',');
+                setEmailDraft({
+                    to: toAll,
+                    subject: `【就業支援ポータル】第${roundNum + 1}回 フォローシート実施・次回面談日程のお知らせ (${formData.name}さん)`,
+                    body: `関係者各位（本人・職制・健康支援）\n\n${formData.name} さんの第${roundNum}回フォロー面談を実施し、継続フォローを行うこととなりました。\n次回面談までにポータルの「Phase Ⅲ フォローシート（第${roundNum + 1}回）」へ本人評価・職制評価のご入力をお願いいたします。\n\n■ 次回（第${roundNum + 1}回）面談予定日時：${entry.nextSlot}\n■ 現在の就業制限・措置：${nextRestrictionDetail || '変更なし'}\n\n▼就業支援ポータル\n${getPortalUrl()}`,
+                    onClose: () => {}
+                });
+                showToast(`第${roundNum}回記録を履歴に保存し、第${roundNum + 1}回フォローシートと次回面談日を設定しました！`, "success");
             };
 
             const submitNurseInterview = () => {
@@ -3331,21 +3568,30 @@
                     {/* コピペ用メール文面モーダル */}
                     {emailDraft && (
                         <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center z-[280] backdrop-blur-sm p-4">
-                            <div className="bg-white p-6 rounded-2xl shadow-2xl max-w-lg w-full animate-fade-in-up border border-slate-200">
+                            <div className="bg-white p-6 rounded-2xl shadow-2xl max-w-2xl w-full animate-fade-in-up border border-slate-200">
                                 <div className="flex justify-between items-start gap-2 mb-2">
-                                    <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2"><Mail className="w-5 h-5 text-blue-600"/> メール送信用テキスト（コピーして貼り付け）</h3>
-                                    <button type="button" onClick={() => copyToClipboard(`宛先: ${emailDraft.to}\n件名: ${emailDraft.subject}\n\n${emailDraft.body}`)} className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold whitespace-nowrap shadow-sm flex items-center gap-1">
+                                    <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2"><Mail className="w-5 h-5 text-blue-600"/> メール送信用テキスト（コピー / メーラー起動）</h3>
+                                    <button type="button" onClick={() => copyToClipboard(`宛先(TO): ${emailDraft.to}${emailDraft.cc ? `\nCC: ${emailDraft.cc}` : ''}\n件名: ${emailDraft.subject}\n\n${emailDraft.body}`)} className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold whitespace-nowrap shadow-sm flex items-center gap-1">
                                         <Copy className="w-3.5 h-3.5"/> すべてまとめてコピー
                                     </button>
                                 </div>
-                                <div className="space-y-3 mb-6 bg-slate-50 p-4 rounded-lg border border-slate-200">
+                                <div className="space-y-3 mb-5 bg-slate-50 p-4 rounded-lg border border-slate-200">
                                     <div>
-                                        <label className="block text-xs font-bold text-slate-500 mb-1">宛先 (To)</label>
+                                        <label className="block text-xs font-bold text-slate-500 mb-1">宛先 (TO)</label>
                                         <div className="flex gap-2">
-                                            <input type="text" readOnly value={emailDraft.to} className="w-full p-2 bg-white border border-slate-200 rounded text-sm outline-none text-slate-700 font-medium" />
-                                            <button type="button" onClick={() => copyToClipboard(emailDraft.to)} className="px-3 bg-blue-100 text-blue-700 rounded text-xs font-bold whitespace-nowrap flex items-center gap-1"><Copy className="w-3 h-3"/> コピー</button>
+                                            <input type="text" readOnly value={emailDraft.to || ''} className="w-full p-2 bg-white border border-slate-200 rounded text-sm outline-none text-slate-700 font-medium" />
+                                            <button type="button" onClick={() => copyToClipboard(emailDraft.to || '')} className="px-3 bg-blue-100 text-blue-700 rounded text-xs font-bold whitespace-nowrap flex items-center gap-1"><Copy className="w-3 h-3"/> コピー</button>
                                         </div>
                                     </div>
+                                    {emailDraft.cc !== undefined && (
+                                        <div>
+                                            <label className="block text-xs font-bold text-slate-500 mb-1">CC</label>
+                                            <div className="flex gap-2">
+                                                <input type="text" readOnly value={emailDraft.cc || ''} className="w-full p-2 bg-white border border-slate-200 rounded text-sm outline-none text-slate-700 font-medium" />
+                                                <button type="button" onClick={() => copyToClipboard(emailDraft.cc || '')} className="px-3 bg-blue-100 text-blue-700 rounded text-xs font-bold whitespace-nowrap flex items-center gap-1"><Copy className="w-3 h-3"/> コピー</button>
+                                            </div>
+                                        </div>
+                                    )}
                                     <div>
                                         <label className="block text-xs font-bold text-slate-500 mb-1">件名 (Subject)</label>
                                         <div className="flex gap-2">
@@ -3356,13 +3602,13 @@
                                     <div>
                                         <label className="block text-xs font-bold text-slate-500 mb-1">本文 (Body)</label>
                                         <div className="flex gap-2">
-                                            <textarea readOnly value={emailDraft.body} className="w-full p-2 bg-white border border-slate-200 rounded text-sm outline-none h-40 whitespace-pre-wrap text-slate-700 font-medium"></textarea>
+                                            <textarea readOnly value={emailDraft.body} className="w-full p-2.5 bg-white border border-slate-200 rounded text-xs sm:text-sm outline-none h-52 whitespace-pre-wrap text-slate-700 font-medium leading-relaxed"></textarea>
                                             <button type="button" onClick={() => copyToClipboard(emailDraft.body)} className="px-3 bg-blue-100 text-blue-700 rounded text-xs font-bold whitespace-nowrap flex items-center gap-1"><Copy className="w-3 h-3"/> コピー</button>
                                         </div>
                                     </div>
                                 </div>
                                 <div className="flex flex-wrap justify-between items-center gap-3">
-                                    {emailDraft.to && <button type="button" onClick={() => openMailClient(emailDraft.to, emailDraft.subject, emailDraft.body)} className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs flex items-center gap-1.5"><Send className="w-3.5 h-3.5"/> メーラー起動</button>}
+                                    <button type="button" onClick={() => openMailClient(emailDraft.to, emailDraft.subject, emailDraft.body, emailDraft.cc || '')} className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs flex items-center gap-1.5 border border-slate-300"><Send className="w-3.5 h-3.5"/> メーラー起動（PDFを手動添付して送信）</button>
                                     <button type="button" onClick={() => { const fn = emailDraft.onClose; setEmailDraft(null); if(fn) fn(); }} className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl shadow-sm ml-auto">確認して閉じる</button>
                                 </div>
                             </div>
@@ -3536,8 +3782,12 @@
                                                             (c.phase === 3 && c.pg_step === 1.5) ? 'PG: PhaseⅠ 定着期' :
                                                             (c.phase === 3 && c.pg_step === 1.8) ? 'PG: PhaseⅠ 達成項目チェック' :
                                                             (c.phase === 3 && c.pg_step === 2.1) ? 'PG: PhaseⅡ 展開期' :
-                                                            (c.phase === 3 && c.pg_step === 2.5) ? 'PG: PhaseⅡ 発展期・5者面談' :
+                                                            (c.phase === 3 && c.pg_step === 2.5) ? 'PG: PhaseⅡ 発展期・職場復帰判定会議' :
                                                             PHASES[c.phase || 0]?.title;
+                                                        const activeDecStatus = (c.p3_decision_notice_status && c.p3_decision_notice_status !== 'none')
+                                                            ? c.p3_decision_notice_status
+                                                            : (c.p2_decision_notice_status || 'none');
+                                                        const decBadgeObj = DECISION_NOTICE_STATUS_MAP[activeDecStatus];
                                                         return (
                                                             <tr key={c.id} className="hover:bg-blue-50 transition-colors">
                                                                 <td className="p-4 text-slate-600">{c.empId || '未入力'}</td>
@@ -3546,6 +3796,14 @@
                                                                 <td className="p-4">
                                                                     <div className="flex flex-wrap gap-1.5 items-center">
                                                                         <span className="bg-blue-100 text-blue-800 text-xs px-3 py-1 rounded-full font-bold border border-blue-200">{stepLabel}</span>
+                                                                        {activeDecStatus !== 'none' && decBadgeObj && (
+                                                                            <span className={`text-[10px] border px-2 py-0.5 rounded-full font-bold ${decBadgeObj.cls}`}>
+                                                                                {decBadgeObj.shortLabel}
+                                                                            </span>
+                                                                        )}
+                                                                        {c.p3_restriction_result === 'permanent_ng' && (
+                                                                            <span className="text-[10px] bg-rose-600 text-white px-2 py-0.5 rounded-full font-bold">恒久的NGあり</span>
+                                                                        )}
                                                                         {certCnt > 0 && <span className="text-[10px] bg-rose-100 text-rose-800 border border-rose-200 px-2 py-0.5 rounded-full font-bold">診断書 {certCnt}件</span>}
                                                                         {c.prob_saved_at && <span className="text-[10px] bg-purple-100 text-purple-900 border border-purple-300 px-2 py-0.5 rounded-full font-bold">問題整理シート有</span>}
                                                                         {pendingShobyoCnt > 0 && <span className="text-[10px] bg-amber-100 text-amber-900 border border-amber-300 px-2 py-0.5 rounded-full font-bold">傷病手当FAX 未完了({pendingShobyoCnt})</span>}
@@ -3669,7 +3927,26 @@
                                 </div>
 
                                 {/* 就業制限・配慮常時バナー */}
-                                {(formData.p2_m5_restriction === 'yes' || formData.condition_text) && (
+                                {formData.p3_restriction_result === 'permanent_ng' ? (
+                                    <div className="mb-6 bg-rose-50 border-l-4 border-rose-600 p-4 rounded-r-xl shadow-sm flex items-start gap-3">
+                                        <AlertTriangle className="w-6 h-6 text-rose-600 flex-shrink-0 mt-0.5"/>
+                                        <div className="space-y-1 text-sm">
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <h4 className="font-black text-rose-950">🚫【恒久的NG・就業制限】特定業務の恒久的制限あり</h4>
+                                                {formData.p3_meeting_date && <span className="bg-rose-600 text-white text-xs font-bold px-2.5 py-0.5 rounded-full">判定日：{formData.p3_meeting_date}</span>}
+                                            </div>
+                                            <p className="text-rose-900 font-bold">恒久的にNGとする業務：{formData.p3_permanent_ng_work || '未記載'}</p>
+                                            <p className="text-rose-800 text-xs font-bold">原因・理由：{formData.p3_permanent_ng_cause || '未記載'}</p>
+                                        </div>
+                                    </div>
+                                ) : formData.p3_restriction_result === 'lifted' ? (
+                                    <div className="mb-6 bg-emerald-50 border-l-4 border-emerald-600 p-4 rounded-r-xl shadow-sm flex items-start gap-3">
+                                        <CheckCircle className="w-6 h-6 text-emerald-600 flex-shrink-0 mt-0.5"/>
+                                        <div className="space-y-0.5 text-sm">
+                                            <h4 className="font-black text-emerald-950">✅ 就業上の制限解除済（{formData.p3_lifted_effective_date ? `${formData.p3_lifted_effective_date}〜 ` : ''}{formData.p3_lifted_label || '通常勤務可能'}）</h4>
+                                        </div>
+                                    </div>
+                                ) : (formData.p2_m5_restriction === 'yes' || formData.condition_text) && (
                                     <div className="mb-6 bg-orange-50 border-l-4 border-orange-500 p-4 rounded-r-xl shadow-sm flex items-start gap-3">
                                         <AlertTriangle className="w-6 h-6 text-orange-600 flex-shrink-0 mt-0.5"/>
                                         <div className="space-y-1 text-sm">
@@ -4062,7 +4339,7 @@
                                                     { step: 1.5, label: 'PhaseⅠ 定着期' },
                                                     { step: 1.8, label: 'PhaseⅠ 達成チェック(10項目)' },
                                                     { step: 2.1, label: formData.p2_rework_used ? 'PhaseⅡ 展開期(リワーク省略)' : 'PhaseⅡ 展開期(2週間)' },
-                                                    { step: 2.5, label: 'PhaseⅡ 発展期・5者面談' }
+                                                    { step: 2.5, label: 'PhaseⅡ 発展期・職場復帰判定会議' }
                                                 ].map((tab) => {
                                                     const isCurrentTab = activePgTab === tab.step;
                                                     const isPersonLocation = actualPgStep === tab.step;
@@ -5444,7 +5721,7 @@
                                                         <div className="border-2 border-purple-200 rounded-xl p-5 bg-purple-50/40 space-y-3 flex flex-col justify-between">
                                                             <div className="space-y-2">
                                                                 <div className="flex justify-between items-center">
-                                                                    <h4 className="font-bold text-purple-950 text-sm">3-2. 保健師OK ＆ 5者面談セッティング通知</h4>
+                                                                    <h4 className="font-bold text-purple-950 text-sm">3-2. 保健師OK ＆ 職場復帰判定会議セッティング通知</h4>
                                                                     <RoleSectionBadge roleType="ohp" text="保健師入力"/>
                                                                 </div>
                                                                 {formData.p2_hatten_mgr_return_req && (
@@ -5458,7 +5735,7 @@
                                                                     </div>
                                                                 )}
                                                                 <p className="text-xs text-slate-700">
-                                                                    達成項目10個すべて達成し、職制OK・保健師OKになったら、<strong>5者面談セッティングに向けて関係者連絡・通知</strong>を行います。
+                                                                    達成項目10個すべて達成し、職制OK・保健師OKになったら、<strong>職場復帰判定会議（5者面談）セッティングに向けて関係者連絡・通知</strong>を行います。
                                                                 </p>
                                                             </div>
 
@@ -5486,14 +5763,14 @@
                                                                             const checkedWorks = WORK_CONTENT_CHECK_ITEMS.filter(w => formData[w.id]).map(w => `・${w.label}`).join('\n') || '・特記なし';
                                                                             setEmailDraft({
                                                                                 to: allTo,
-                                                                                subject: `【就業支援ポータル】5者面談セッティング・日程調整のお知らせ (${formData.name}さん)`,
-                                                                                body: `関係者各位（本人・産業医・職制・人事・保健師）\n\n${formData.name} さんのPhase Ⅱ（発展期）達成項目の確認が完了し、職制OK・保健師OKとなりました。\nつきましては、復職判定に向けた「5者面談」のセッティングをお願いいたします。\n\n■ 業務内容チェック表（本人回答）：\n${checkedWorks}\n補足: ${formData.wc_memo || 'なし'}\n\n■ 主治医意見：${formData.dr_fmt_opinion === 'possible' ? '就業が可能と考える' : formData.dr_fmt_opinion === 'concerned' ? '就業に懸念がある' : (formData.report_doctor_comment || 'ポータル参照')}\n\n▼就業支援ポータル\n${getPortalUrl()}`,
+                                                                                subject: `【就業支援ポータル】職場復帰判定会議（5者面談）セッティングのお知らせ (${formData.name}さん)`,
+                                                                                body: `関係者各位（本人・産業医・職制・人事・保健師）\n\n${formData.name} さんのPhase Ⅱ（発展期）達成項目の確認が完了し、職制OK・保健師OKとなりました。\nつきましては、復職判定に向けた「職場復帰判定会議（5者面談）」のセッティングをお願いいたします。\n\n■ 業務内容チェック表（本人回答）：\n${checkedWorks}\n補足: ${formData.wc_memo || 'なし'}\n\n■ 主治医意見：${formData.dr_fmt_opinion === 'possible' ? '就業が可能と考える' : formData.dr_fmt_opinion === 'concerned' ? '就業に懸念がある' : (formData.report_doctor_comment || 'ポータル参照')}\n\n▼就業支援ポータル\n${getPortalUrl()}`,
                                                                                 onClose: () => {}
                                                                             });
                                                                         }}
                                                                         className={`w-full py-2.5 font-bold rounded-lg text-xs shadow-sm flex items-center justify-center gap-1.5 ${canSubmitP2Hat && formData.p2_hatten_mgr_ok && formData.p2_hatten_ohp_ok ? 'bg-amber-600 hover:bg-amber-700 text-white' : 'bg-slate-300 text-slate-500 cursor-not-allowed'}`}
                                                                     >
-                                                                        <Calendar className="w-4 h-4"/> 5者面談セッティング関係者連絡・通知メール作成
+                                                                        <Calendar className="w-4 h-4"/> 職場復帰判定会議セッティング連絡メール作成
                                                                     </button>
                                                                 </div>
                                                             )}
@@ -5501,18 +5778,25 @@
                                                     </div>
                                                 )}
 
-                                                {/* D. 5者面談（本人・産業医・職制・人事・保健師）確認事項 ❶〜❹ */}
+                                                {/* D. 4. 職場復帰判定会議記録（❶〜❹） */}
                                                 {currentRole !== 'employee' && (
                                                     <div className="border-2 border-purple-300 rounded-xl p-6 bg-white shadow-sm space-y-5">
                                                         <div className="flex flex-wrap justify-between items-center gap-2 border-b border-purple-200 pb-3">
                                                             <div>
                                                                 <span className="text-[10px] font-bold bg-purple-700 text-white px-2 py-0.5 rounded">本人・産業医・職制・人事・保健師</span>
-                                                                <h3 className="text-lg font-bold text-slate-800 mt-1">4. 5者面談 確認事項記録（❶〜❹）</h3>
+                                                                <h3 className="text-lg font-bold text-slate-800 mt-1">4. 職場復帰判定会議記録（❶〜❹）</h3>
                                                             </div>
-                                                            <RoleSectionBadge roleType="ohp" text="健康支援・人事G入力"/>
+                                                            <div className="flex flex-wrap items-center gap-2">
+                                                                <div className="flex items-center gap-1.5 bg-purple-50 px-2.5 py-1 rounded-lg border border-purple-200 text-xs">
+                                                                    <span className="font-bold text-purple-900">会議実施日:</span>
+                                                                    <input type="date" name="p2_m5_meeting_date" value={formData.p2_m5_meeting_date || formatDateObj(new Date())} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin} className="p-1 border border-purple-300 rounded bg-white font-bold text-xs"/>
+                                                                </div>
+                                                                <RoleSectionBadge roleType="ohp" text="産業医・保健師・人事G入力"/>
+                                                            </div>
                                                         </div>
 
                                                         <div className="grid grid-cols-1 md:grid-cols-2 gap-5 text-sm">
+                                                            {/* ❶ 就業制限の要否 */}
                                                             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
                                                                 <div className="font-black text-slate-800">❶ 就業制限の要否</div>
                                                                 <div className="flex gap-4">
@@ -5526,58 +5810,93 @@
                                                                             <input type="text" name="p2_m5_restriction_detail" value={formData.p2_m5_restriction_detail || ''} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin} placeholder="例：残業禁止、重量物5kg以上禁止、日勤のみ" className="w-full p-2 border border-orange-300 rounded text-xs bg-white font-bold"/>
                                                                         </div>
                                                                         <div>
-                                                                            <label className="block text-xs font-bold text-orange-900 mb-1">制限解除予定日（外れる日が分かるよう記載）</label>
+                                                                            <label className="block text-xs font-bold text-orange-900 mb-1">制限解除予定日（見直し目安日）</label>
                                                                             <input type="date" name="p2_m5_restriction_end" value={formData.p2_m5_restriction_end || ''} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin} className="w-full p-2 border border-orange-300 rounded text-xs bg-white font-bold"/>
                                                                         </div>
                                                                     </div>
                                                                 )}
                                                             </div>
 
+                                                            {/* ❷ 復職の可否（復職可 / 条件付復職可 / 復職不可 ＋ コメント） */}
                                                             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-                                                                <div className="font-black text-slate-800">❷ 復職の可否（復職の場合は復職日）</div>
-                                                                <div className="flex gap-4">
-                                                                    <label className="flex items-center gap-2 font-bold text-xs text-emerald-700 cursor-pointer"><input type="radio" name="p2_m5_return_ok" value="yes" checked={formData.p2_m5_return_ok === 'yes'} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin}/> 復職可</label>
-                                                                    <label className="flex items-center gap-2 font-bold text-xs text-red-600 cursor-pointer"><input type="radio" name="p2_m5_return_ok" value="no" checked={formData.p2_m5_return_ok === 'no'} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin}/> 復職不可（療養継続）</label>
+                                                                <div className="font-black text-slate-800">❷ 復職の可否（復職の場合は復職日・条件コメント）</div>
+                                                                <div className="flex flex-wrap gap-3">
+                                                                    <label className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-bold text-xs cursor-pointer ${formData.p2_m5_return_ok === 'yes' ? 'bg-emerald-100 border-emerald-500 text-emerald-900' : 'bg-white border-slate-300 text-emerald-700'}`}>
+                                                                        <input type="radio" name="p2_m5_return_ok" value="yes" checked={formData.p2_m5_return_ok === 'yes'} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin}/> 復職可
+                                                                    </label>
+                                                                    <label className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-bold text-xs cursor-pointer ${formData.p2_m5_return_ok === 'conditional' ? 'bg-amber-100 border-amber-500 text-amber-950' : 'bg-white border-slate-300 text-amber-700'}`}>
+                                                                        <input type="radio" name="p2_m5_return_ok" value="conditional" checked={formData.p2_m5_return_ok === 'conditional'} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin}/> 条件付復職可
+                                                                    </label>
+                                                                    <label className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-bold text-xs cursor-pointer ${formData.p2_m5_return_ok === 'no' ? 'bg-rose-100 border-rose-500 text-rose-900' : 'bg-white border-slate-300 text-rose-700'}`}>
+                                                                        <input type="radio" name="p2_m5_return_ok" value="no" checked={formData.p2_m5_return_ok === 'no'} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin}/> 復職不可（療養継続）
+                                                                    </label>
                                                                 </div>
-                                                                {formData.p2_m5_return_ok === 'yes' && (
+                                                                {(formData.p2_m5_return_ok === 'yes' || formData.p2_m5_return_ok === 'conditional') && (
                                                                     <div className="pt-2 border-t border-slate-200">
                                                                         <label className="block text-xs font-bold text-emerald-900 mb-1">復職予定日</label>
                                                                         <input type="date" name="p2_m5_return_date" value={formData.p2_m5_return_date || ''} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin} className="w-full p-2 border border-emerald-300 rounded text-xs bg-white font-bold"/>
                                                                     </div>
                                                                 )}
+                                                                <div className="pt-1">
+                                                                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                                                                        {formData.p2_m5_return_ok === 'conditional' ? '条件付復職の条件・判定コメント（必須推奨）' : '復職判定に関するコメント（任意）'}
+                                                                    </label>
+                                                                    <textarea
+                                                                        name="p2_m5_return_comment"
+                                                                        value={formData.p2_m5_return_comment || ''}
+                                                                        onChange={handleInputChange}
+                                                                        disabled={!canEdit('ohp') && !isAdmin}
+                                                                        placeholder={formData.p2_m5_return_ok === 'conditional' ? '例：復職後1ヶ月間は日勤固定・残業禁止を条件として復職可とする' : '判定に関する補足コメントがあれば入力してください'}
+                                                                        className={`w-full p-2 border rounded text-xs h-16 bg-white ${formData.p2_m5_return_ok === 'conditional' ? 'border-amber-400 ring-1 ring-amber-200' : 'border-slate-300'}`}
+                                                                    ></textarea>
+                                                                </div>
                                                             </div>
 
-                                                            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-                                                                <div className="font-black text-slate-800">❸ 復職後の面談の要否</div>
-                                                                <div className="flex gap-4">
-                                                                    <label className="flex items-center gap-2 font-bold text-xs cursor-pointer"><input type="radio" name="p2_m5_followup_needed" value="no" checked={formData.p2_m5_followup_needed === 'no'} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin}/> 面談不要</label>
-                                                                    <label className="flex items-center gap-2 font-bold text-xs text-blue-700 cursor-pointer"><input type="radio" name="p2_m5_followup_needed" value="yes" checked={formData.p2_m5_followup_needed === 'yes'} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin}/> 復職後面談あり（要）</label>
+                                                            {/* ❸ 復職後の初回面談日時（復職して1回はデフォルトで面談あり・この判定会議で決定） */}
+                                                            <div className="p-4 rounded-xl bg-blue-50/50 border border-blue-200 space-y-3">
+                                                                <div className="flex items-center justify-between gap-2">
+                                                                    <div className="font-black text-slate-800">❸ 復職後の初回面談日時（デフォルト1回実施）</div>
+                                                                    <span className="text-[10px] font-bold bg-blue-600 text-white px-2 py-0.5 rounded">判定会議で日程決定</span>
                                                                 </div>
-                                                                {formData.p2_m5_followup_needed === 'yes' && (
-                                                                    <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200">
-                                                                        <div>
-                                                                            <label className="block text-xs font-bold text-blue-900 mb-1">面談日</label>
-                                                                            <input type="date" name="p2_m5_followup_date" value={formData.p2_m5_followup_date || ''} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin} className="w-full p-2 border border-blue-300 rounded text-xs bg-white font-bold"/>
-                                                                        </div>
-                                                                        <div>
-                                                                            <label className="block text-xs font-bold text-blue-900 mb-1">面談時間</label>
-                                                                            <select name="p2_m5_followup_time" value={formData.p2_m5_followup_time || '10:00'} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin} className="w-full p-2 border border-blue-300 rounded text-xs bg-white font-bold">
-                                                                                {TIME_OPTIONS_30MIN.map(t => <option key={t} value={t}>{t}</option>)}
-                                                                            </select>
-                                                                        </div>
+                                                                <p className="text-xs text-slate-600">
+                                                                    復職後1回はデフォルトで面談（5者面談）を実施します。この職場復帰判定会議のタイミングで初回面談日時を決定してください。
+                                                                </p>
+                                                                <div className="grid grid-cols-2 gap-2 pt-1">
+                                                                    <div>
+                                                                        <label className="block text-xs font-bold text-blue-900 mb-1">初回面談日</label>
+                                                                        <input type="date" name="p2_m5_followup_date" value={formData.p2_m5_followup_date || ''} onChange={(e) => setFormData(prev => ({ ...prev, p2_m5_followup_needed: 'yes', p2_m5_followup_date: e.target.value }))} disabled={!canEdit('ohp') && !isAdmin} className="w-full p-2 border border-blue-300 rounded text-xs bg-white font-bold"/>
                                                                     </div>
-                                                                )}
+                                                                    <div>
+                                                                        <label className="block text-xs font-bold text-blue-900 mb-1">面談時間</label>
+                                                                        <select name="p2_m5_followup_time" value={formData.p2_m5_followup_time || '10:00'} onChange={(e) => setFormData(prev => ({ ...prev, p2_m5_followup_needed: 'yes', p2_m5_followup_time: e.target.value }))} disabled={!canEdit('ohp') && !isAdmin} className="w-full p-2 border border-blue-300 rounded text-xs bg-white font-bold">
+                                                                            {TIME_OPTIONS_30MIN.map(t => <option key={t} value={t}>{t}</option>)}
+                                                                        </select>
+                                                                    </div>
+                                                                </div>
                                                             </div>
 
-                                                            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-                                                                <div className="font-black text-slate-800">❹ フォローシート活用の要否（❸面談がある場合）</div>
-                                                                <div className="flex gap-4">
-                                                                    <label className="flex items-center gap-2 font-bold text-xs cursor-pointer"><input type="radio" name="p2_m5_use_followsheet" value="no" checked={formData.p2_m5_use_followsheet === 'no'} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin}/> 活用不要</label>
-                                                                    <label className="flex items-center gap-2 font-bold text-xs text-purple-700 cursor-pointer"><input type="radio" name="p2_m5_use_followsheet" value="yes" checked={formData.p2_m5_use_followsheet === 'yes'} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin}/> フォローシート活用あり（要）</label>
+                                                            {/* ❹ フォローシート実施の要否（産業医・保健師が判定） */}
+                                                            <div className="p-4 rounded-xl bg-purple-50/50 border border-purple-200 space-y-3">
+                                                                <div className="flex items-center justify-between gap-2">
+                                                                    <div className="font-black text-slate-800">❹ フォローシート実施の要否</div>
+                                                                    <span className="text-[10px] font-bold bg-purple-700 text-white px-2 py-0.5 rounded">産業医・保健師判定</span>
                                                                 </div>
-                                                                {formData.p2_m5_use_followsheet === 'yes' && (
+                                                                <p className="text-xs text-slate-600 leading-relaxed">
+                                                                    ※フォローシートは必須ではありません。安全や勤怠等に影響しないケースは<strong>「実施なし」</strong>を選択してください（なしの場合はPhase Ⅲで5者面談のみ実施して終了）。
+                                                                </p>
+                                                                <div className="flex flex-col gap-2">
+                                                                    <label className={`flex items-center gap-2 p-2.5 rounded-lg border font-bold text-xs cursor-pointer ${formData.p2_m5_use_followsheet !== 'no' ? 'bg-white border-purple-500 text-purple-950 shadow-xs' : 'bg-white/70 border-slate-200 text-slate-700'}`}>
+                                                                        <input type="radio" name="p2_m5_use_followsheet" value="yes" checked={formData.p2_m5_use_followsheet !== 'no'} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin}/>
+                                                                        <span>実施あり（本人・職制評価が一致するまで実施）</span>
+                                                                    </label>
+                                                                    <label className={`flex items-center gap-2 p-2.5 rounded-lg border font-bold text-xs cursor-pointer ${formData.p2_m5_use_followsheet === 'no' ? 'bg-white border-slate-600 text-slate-900 shadow-xs' : 'bg-white/70 border-slate-200 text-slate-700'}`}>
+                                                                        <input type="radio" name="p2_m5_use_followsheet" value="no" checked={formData.p2_m5_use_followsheet === 'no'} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin}/>
+                                                                        <span>実施なし（安全・勤怠等に影響なし → 5者面談のみ実施）</span>
+                                                                    </label>
+                                                                </div>
+                                                                {formData.p2_m5_use_followsheet !== 'no' && (
                                                                     <div className="p-2.5 bg-purple-100/80 border border-purple-300 rounded-lg text-xs text-purple-950 font-bold">
-                                                                        🔔 面談の1週間前（<span className="underline">{followupOneWeekBeforeDate || '面談日入力で自動計算'}</span>）に職制へフォローシートを活用してフォロー面談を行うよう通知・リマインドされます。
+                                                                        🔔 面談の1週間前（<span className="underline">{followupOneWeekBeforeDate || '面談日入力で自動計算'}</span>）に職制へフォローシート活用のリマインド通知を作成できます。
                                                                     </div>
                                                                 )}
                                                             </div>
@@ -5585,28 +5904,65 @@
 
                                                         {(canEdit('ohp') || isAdmin) && (
                                                             <div className="flex justify-end">
-                                                                <button type="button" onClick={() => { saveData({ p2_m5_saved_at: new Date().toLocaleString('ja-JP') }); showToast("5者面談の確認事項（❶〜❹）を保存しました。", "success"); }} className="px-5 py-2 bg-purple-700 hover:bg-purple-800 text-white font-bold rounded-lg text-xs shadow-sm">
-                                                                    5者面談の確認事項を保存する
+                                                                <button type="button" onClick={() => { saveData({ p2_m5_followup_needed: 'yes', p2_m5_use_followsheet: formData.p2_m5_use_followsheet || 'yes', p2_m5_saved_at: new Date().toLocaleString('ja-JP') }); showToast("職場復帰判定会議記録（❶〜❹）を保存しました。", "success"); }} className="px-5 py-2 bg-purple-700 hover:bg-purple-800 text-white font-bold rounded-lg text-xs shadow-sm">
+                                                                    職場復帰判定会議記録を保存する
                                                                 </button>
                                                             </div>
                                                         )}
                                                     </div>
                                                 )}
 
-                                                {/* E. 5者面談後に実施すること（「就業措置に関する決定通知」アップロードリレー → Phase Ⅲへ移行） */}
+                                                {/* E. 5. 職場復帰判定会議後の実施事項（就業措置に関する決定通知 ステータス管理＆アップロードリレー） */}
                                                 {currentRole !== 'employee' && (
                                                     <div className="border-2 border-emerald-300 rounded-xl p-6 bg-emerald-50/40 space-y-5">
                                                         <div className="flex flex-wrap justify-between items-center gap-2 border-b border-emerald-200 pb-3">
-                                                            <h3 className="text-lg font-bold text-emerald-950 flex items-center gap-2">
-                                                                <Upload className="w-5 h-5 text-emerald-700"/> 5. 5者面談後の実施事項（就業措置に関する決定通知 アップロードリレー）
-                                                            </h3>
+                                                            <div>
+                                                                <span className="text-[10px] font-bold bg-emerald-700 text-white px-2 py-0.5 rounded">ステータス管理・PDF写し保管フロー</span>
+                                                                <h3 className="text-lg font-bold text-emerald-950 flex items-center gap-2 mt-1">
+                                                                    <Upload className="w-5 h-5 text-emerald-700"/> 5. 職場復帰判定会議後の実施事項（就業措置に関する決定通知）
+                                                                </h3>
+                                                            </div>
                                                             <RoleSectionBadge roleType="ohp" text="健康支援 → 人事G（瀧沢さん）リレー"/>
+                                                        </div>
+
+                                                        {/* 就業措置に関する決定通知 ステータス管理パネル */}
+                                                        <div className="bg-white border-2 border-emerald-200 rounded-xl p-4 space-y-3">
+                                                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                                                <div className="flex items-center gap-2">
+                                                                    <span className="text-xs font-black text-slate-700">現在の決定通知ステータス：</span>
+                                                                    <span className={`text-xs font-black px-3 py-1 rounded-full border ${(DECISION_NOTICE_STATUS_MAP[formData.p2_decision_notice_status || 'none'] || DECISION_NOTICE_STATUS_MAP.none).cls}`}>
+                                                                        {(DECISION_NOTICE_STATUS_MAP[formData.p2_decision_notice_status || 'none'] || DECISION_NOTICE_STATUS_MAP.none).label}
+                                                                    </span>
+                                                                </div>
+                                                                {(canEdit('ohp') || isAdmin) && (
+                                                                    <select
+                                                                        value={formData.p2_decision_notice_status || 'none'}
+                                                                        onChange={(e) => { saveData({ p2_decision_notice_status: e.target.value }); showToast("決定通知ステータスを更新しました。", "success"); }}
+                                                                        className="p-1.5 border border-slate-300 rounded-lg text-xs font-bold bg-slate-50"
+                                                                    >
+                                                                        <option value="none">未発行</option>
+                                                                        <option value="ohp_uploaded">① 健康支援UP済（人事G 瀧沢さん確認待ち）</option>
+                                                                        <option value="hr_uploaded">② 人事G会社判断UP済（関係者メール送付待ち）</option>
+                                                                        <option value="completed">③ 関係者全員送付・写し保管完了</option>
+                                                                    </select>
+                                                                )}
+                                                            </div>
+                                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100 text-xs">
+                                                                <div>
+                                                                    <label className="block font-bold text-slate-600 mb-1">TO：人事G 瀧沢さん メールアドレス（任意設定）</label>
+                                                                    <input type="email" name="decision_to_takizawa_email" value={formData.decision_to_takizawa_email || ''} onChange={handleInputChange} placeholder="例: takizawa@example.com（未入力時は管理者宛）" className="w-full p-2 border border-slate-300 rounded bg-white"/>
+                                                                </div>
+                                                                <div>
+                                                                    <label className="block font-bold text-slate-600 mb-1">CC：川副さん（または担当職制）メールアドレス</label>
+                                                                    <input type="email" name="decision_cc_kawasoe_email" value={formData.decision_cc_kawasoe_email || ''} onChange={handleInputChange} placeholder="例: kawasoe@example.com" className="w-full p-2 border border-slate-300 rounded bg-white"/>
+                                                                </div>
+                                                            </div>
                                                         </div>
 
                                                         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                                                             <div className="bg-white p-5 rounded-xl border border-emerald-200 space-y-3">
-                                                                <span className="text-[11px] font-black bg-purple-700 text-white px-2.5 py-0.5 rounded">ステップ① 健康支援（保健師・産業医）</span>
-                                                                <h4 className="font-bold text-slate-800 text-sm">「就業措置に関する決定通知」アップロード → 人事Gへ通知</h4>
+                                                                <span className="text-[11px] font-black bg-purple-700 text-white px-2.5 py-0.5 rounded">ステップ① 健康支援センター（保健師・産業医）</span>
+                                                                <h4 className="font-bold text-slate-800 text-sm">「就業措置に関する決定通知」PDFアップロード → 人事G瀧沢さん（CC:川副さん）へ通知</h4>
                                                                 {formData.p2_ohp_decision_doc && (
                                                                     <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded text-xs flex items-center justify-between">
                                                                         <span className="font-bold text-emerald-900 truncate">✅ {formData.p2_ohp_decision_doc.fileName}</span>
@@ -5617,7 +5973,7 @@
                                                                     <div className="space-y-2">
                                                                         <input type="file" accept=".pdf,image/*" onChange={(e) => setOhpDecisionFile(e.target.files?.[0] || null)} className="w-full p-1.5 border rounded text-xs"/>
                                                                         <button type="button" disabled={isUploadingOhpDecision || !ohpDecisionFile} onClick={handleUploadOhpDecisionNotice} className="w-full py-2.5 bg-purple-700 hover:bg-purple-800 disabled:bg-slate-300 text-white font-bold rounded-lg text-xs">
-                                                                            {isUploadingOhpDecision ? 'アップロード中...' : 'アップロードして人事Gメンバーへ通知'}
+                                                                            {isUploadingOhpDecision ? 'アップロード中...' : 'PDFをUPして瀧沢さん・川副さん宛メール作成'}
                                                                         </button>
                                                                     </div>
                                                                 )}
@@ -5625,23 +5981,40 @@
 
                                                             <div className="bg-white p-5 rounded-xl border border-emerald-200 space-y-3">
                                                                 <span className="text-[11px] font-black bg-blue-700 text-white px-2.5 py-0.5 rounded">ステップ② 人事G（瀧沢さん）</span>
-                                                                <h4 className="font-bold text-slate-800 text-sm">会社判断入力 ＆「（会社判断記載）就業措置に関する決定通知」アップロード → 全員通知</h4>
+                                                                <h4 className="font-bold text-slate-800 text-sm">会社判断・措置期間・代表者名記入 ＆ 確認済PDFアップロード → 全員送付</h4>
                                                                 {formData.p2_hr_final_decision_doc && (
                                                                     <div className="p-2.5 bg-blue-50 border border-blue-200 rounded text-xs flex items-center justify-between">
                                                                         <span className="font-bold text-blue-900 truncate">✅ {formData.p2_hr_final_decision_doc.fileName}</span>
                                                                         <a href={formData.p2_hr_final_decision_doc.downloadUrl} download={formData.p2_hr_final_decision_doc.fileName} target="_blank" rel="noopener noreferrer" className="px-2 py-1 bg-blue-600 text-white rounded font-bold ml-2">DL</a>
                                                                     </div>
                                                                 )}
-                                                                <div>
-                                                                    <label className="block text-xs font-bold text-slate-700 mb-1">会社の判断内容</label>
-                                                                    <textarea name="p2_hr_company_judgment" value={formData.p2_hr_company_judgment || ''} onChange={handleInputChange} disabled={!isAdmin} placeholder="会社としての最終就業措置判断を入力してください" className="w-full p-2 border rounded text-xs h-16 bg-white"></textarea>
+                                                                <div className="space-y-2 text-xs">
+                                                                    <div>
+                                                                        <label className="block font-bold text-slate-700 mb-1">会社の就業措置判断</label>
+                                                                        <textarea name="p2_hr_company_judgment" value={formData.p2_hr_company_judgment || ''} onChange={handleInputChange} disabled={!isAdmin} placeholder="会社としてどのような就業措置をとるか記載" className="w-full p-2 border rounded text-xs h-14 bg-white"></textarea>
+                                                                    </div>
+                                                                    <div className="grid grid-cols-2 gap-2">
+                                                                        <div>
+                                                                            <label className="block font-bold text-slate-700 mb-1">措置期間</label>
+                                                                            <input type="text" name="p2_hr_measure_period" value={formData.p2_hr_measure_period || ''} onChange={handleInputChange} disabled={!isAdmin} placeholder="例: 12/7〜1/6" className="w-full p-1.5 border rounded bg-white"/>
+                                                                        </div>
+                                                                        <div>
+                                                                            <label className="block font-bold text-slate-700 mb-1">発行人事元の代表者名</label>
+                                                                            <input type="text" name="p2_hr_rep_name" value={formData.p2_hr_rep_name || ''} onChange={handleInputChange} disabled={!isAdmin} placeholder="代表者名" className="w-full p-1.5 border rounded bg-white"/>
+                                                                        </div>
+                                                                    </div>
                                                                 </div>
                                                                 {isAdmin && (
                                                                     <div className="space-y-2">
                                                                         <input type="file" accept=".pdf,image/*" onChange={(e) => setHrTakizawaFile(e.target.files?.[0] || null)} className="w-full p-1.5 border rounded text-xs"/>
-                                                                        <button type="button" disabled={isUploadingHrTakizawa || !hrTakizawaFile} onClick={handleUploadHrTakizawaDecisionNotice} className="w-full py-2.5 bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 text-white font-bold rounded-lg text-xs">
-                                                                            {isUploadingHrTakizawa ? 'アップロード中...' : '会社判断入りの決定通知をUP＆関係者全員へ通知'}
+                                                                        <button type="button" disabled={isUploadingHrTakizawa || !hrTakizawaFile} onClick={handleUploadHrTakizawaDecisionNotice} className="w-full py-2 bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 text-white font-bold rounded-lg text-xs">
+                                                                            {isUploadingHrTakizawa ? 'アップロード中...' : '確認済PDFをUP＆全員（本人・川副さん・人事G・健康支援）宛メール作成'}
                                                                         </button>
+                                                                        {formData.p2_decision_notice_status === 'hr_uploaded' && (
+                                                                            <button type="button" onClick={() => { saveData({ p2_decision_notice_status: 'completed' }); showToast("「③ 関係者全員送付・写し保管完了」に更新しました！", "success"); }} className="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-xs">
+                                                                                ✅ メール送付・写し保管完了にする
+                                                                            </button>
+                                                                        )}
                                                                     </div>
                                                                 )}
                                                             </div>
@@ -5655,14 +6028,15 @@
                                                                         const nowStr = new Date().toLocaleString('ja-JP');
                                                                         saveData({
                                                                             phase: 4,
+                                                                            p2_m5_followup_needed: 'yes',
                                                                             condition_text: formData.p2_m5_restriction === 'yes' ? formData.p2_m5_restriction_detail : '',
-                                                                            contact_logs: [...(formData.contact_logs || []), { date: nowStr, text: `【Phase Ⅲ（フォロー・就労支援期）へ移行】5者面談および決定通知手続きが完了し、復職フォロー期間へ移行しました。`, author: `${currentUser?.name}`, role: currentRole }]
+                                                                            contact_logs: [...(formData.contact_logs || []), { date: nowStr, text: `【Phase Ⅲ（フォロー・就労支援期）へ移行】職場復帰判定会議および決定通知手続きを経て、復職フォロー期間へ移行しました。`, author: `${currentUser?.name}`, role: currentRole }]
                                                                         });
                                                                         showToast("Phase Ⅲ（フォロー・就労支援期）へ移行しました！", "success");
                                                                     }}
                                                                     className="px-8 py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-full shadow-md flex items-center gap-2 text-sm"
                                                                 >
-                                                                    決定通知完了 → Phase Ⅲ（フォロー・就労支援期）へ移行する <ChevronRight className="w-5 h-5"/>
+                                                                    職場復帰判定会議完了 → Phase Ⅲ（復職後面談・フォロー期）へ移行する <ChevronRight className="w-5 h-5"/>
                                                                 </button>
                                                             </div>
                                                         )}
@@ -5683,54 +6057,140 @@
                                 {/* Phase 4: Phase Ⅲ フォロー・就労支援期 */}
                                 {/* ========================================================= */}
                                 {currentPhase === 4 && (
-                                    <div className="bg-white p-8 rounded-xl shadow-sm border border-slate-200 animate-fade-in-up space-y-6">
+                                    <div className="bg-white p-6 sm:p-8 rounded-xl shadow-sm border border-slate-200 animate-fade-in-up space-y-8">
                                         <div className="flex flex-wrap justify-between items-center gap-2 border-b pb-3">
-                                            <h2 className="text-xl font-bold flex items-center gap-2 text-slate-800"><span className="bg-blue-600 text-white px-3 py-1 rounded-md text-sm">【Phase Ⅲ】</span> 就労支援期 (フォローシート)</h2>
-                                            <div className="flex gap-2">
-                                                <RoleSectionBadge roleType="employee" text="本人評価"/>
-                                                <RoleSectionBadge roleType="manager" text="職制評価"/>
+                                            <h2 className="text-xl font-bold flex items-center gap-2 text-slate-800">
+                                                <span className="bg-blue-600 text-white px-3 py-1 rounded-md text-sm">【Phase Ⅲ】</span> 復職後フォロー面談 ＆ フォローシート・制限解除管理
+                                            </h2>
+                                            <div className="flex flex-wrap gap-2">
+                                                <span className="text-xs font-black bg-indigo-100 text-indigo-900 border border-indigo-300 px-3 py-1 rounded-full">
+                                                    現在：第 {(formData.p3_followup_history || []).length + 1} 回 フォロー・5者面談
+                                                </span>
                                             </div>
                                         </div>
 
-                                        {(formData.p2_m5_return_date || formData.p2_m5_followup_date || formData.p2_m5_restriction === 'yes') && (
-                                            <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                                                <div>
-                                                    <span className="text-indigo-600 font-bold block">復職日</span>
-                                                    <span className="font-black text-sm text-slate-800">{formData.p2_m5_return_date || '未指定'}</span>
-                                                </div>
-                                                <div>
-                                                    <span className="text-indigo-600 font-bold block">就業制限・解除予定日</span>
-                                                    <span className="font-black text-sm text-orange-800">
-                                                        {formData.p2_m5_restriction === 'yes' ? `${formData.p2_m5_restriction_detail || 'あり'}（解除予定: ${formData.p2_m5_restriction_end || '未定'}）` : '制限なし'}
+                                        {/* 1. 面談時に参照する「職場復帰判定会議での判定内容サマリー」 */}
+                                        <div className="bg-indigo-50/80 border-2 border-indigo-200 rounded-xl p-5 space-y-3">
+                                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 pb-2">
+                                                <h3 className="font-black text-indigo-950 text-sm sm:text-base flex items-center gap-2">
+                                                    <FileText className="w-4 h-4 text-indigo-700"/> 職場復帰判定会議での判定内容（面談時参照用サマリー）
+                                                </h3>
+                                                {formData.p2_m5_meeting_date && (
+                                                    <span className="text-xs font-bold text-indigo-800 bg-white px-2.5 py-0.5 rounded border border-indigo-200">
+                                                        判定会議実施日：{formData.p2_m5_meeting_date}
                                                     </span>
-                                                </div>
-                                                <div>
-                                                    <span className="text-indigo-600 font-bold block">復職後面談 ＆ 1週間前通知</span>
-                                                    <span className="font-black text-sm text-purple-900">
-                                                        {formData.p2_m5_followup_needed === 'yes' ? `${formData.p2_m5_followup_date || ''} ${formData.p2_m5_followup_time || ''}` : '面談不要'}
+                                                )}
+                                            </div>
+
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                                                <div className="bg-white p-3 rounded-lg border border-indigo-100">
+                                                    <span className="text-indigo-600 font-bold block mb-0.5">復職可否判定・復職日</span>
+                                                    <span className="font-black text-sm text-slate-900">
+                                                        {formData.p2_m5_return_ok === 'conditional' ? '条件付復職可' : formData.p2_m5_return_ok === 'no' ? '復職不可' : '復職可'}
+                                                        {formData.p2_m5_return_date ? `（${formData.p2_m5_return_date}）` : ''}
                                                     </span>
-                                                    {formData.p2_m5_use_followsheet === 'yes' && followupOneWeekBeforeDate && (
-                                                        <div className="mt-1 flex items-center gap-2">
-                                                            <span className="text-[11px] text-purple-700 font-bold">🔔 1週間前通知日: {followupOneWeekBeforeDate}</span>
-                                                            {currentRole !== 'employee' && (
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => {
-                                                                        const mgrEmail = usersList.find(u => u.id === formData.assigned_manager_id)?.email || formData.manager_email || '';
-                                                                        setEmailDraft({
-                                                                            to: mgrEmail,
-                                                                            subject: `【リマインド】復職後フォロー面談1週間前・フォローシート入力のお願い (${formData.name}さん)`,
-                                                                            body: `職制担当者 様\n\n${formData.name} さんの復職後フォロー面談（予定日時: ${formData.p2_m5_followup_date} ${formData.p2_m5_followup_time || ''}）の1週間前となりました。\nポータルの「Phase Ⅲ フォローシート」を活用し、本人評価・職制評価を入力のうえフォロー面談の実施をお願いいたします。\n\n▼就業支援ポータル\n${getPortalUrl()}`,
-                                                                            onClose: () => {}
-                                                                        });
-                                                                    }}
-                                                                    className="px-2 py-0.5 bg-purple-600 text-white rounded text-[10px] font-bold"
-                                                                >
-                                                                    職制へ通知メール作成
-                                                                </button>
-                                                            )}
-                                                        </div>
+                                                    {formData.p2_m5_return_comment && (
+                                                        <p className="text-[11px] text-amber-800 font-bold mt-1 bg-amber-50 p-1.5 rounded border border-amber-200">{formData.p2_m5_return_comment}</p>
                                                     )}
+                                                </div>
+
+                                                <div className="bg-white p-3 rounded-lg border border-indigo-100">
+                                                    <span className="text-indigo-600 font-bold block mb-0.5">就業上の制限・解除予定日</span>
+                                                    <span className="font-black text-sm text-orange-800">
+                                                        {formData.p2_m5_restriction === 'yes' ? (formData.p2_m5_restriction_detail || '制限あり') : '制限なし'}
+                                                    </span>
+                                                    {formData.p2_m5_restriction === 'yes' && formData.p2_m5_restriction_end && (
+                                                        <span className="block text-[11px] text-slate-600 font-bold mt-1">当初解除予定：{formData.p2_m5_restriction_end}</span>
+                                                    )}
+                                                </div>
+
+                                                <div className="bg-white p-3 rounded-lg border border-indigo-100">
+                                                    <span className="text-indigo-600 font-bold block mb-0.5">フォローシート実施判定</span>
+                                                    <span className={`font-black text-sm ${isFollowSheetRequired ? 'text-purple-800' : 'text-slate-700'}`}>
+                                                        {isFollowSheetRequired ? '実施あり（評価一致まで継続）' : '実施なし（5者面談のみ）'}
+                                                    </span>
+                                                    {(canEdit('ohp') || isAdmin) && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                const nextVal = isFollowSheetRequired ? 'no' : 'yes';
+                                                                saveData({ p2_m5_use_followsheet: nextVal });
+                                                                showToast(`フォローシート実施を「${nextVal === 'yes' ? '実施あり' : '実施なし'}」に切り替えました。`, "info");
+                                                            }}
+                                                            className="mt-1.5 block text-[10px] text-indigo-700 underline font-bold"
+                                                        >
+                                                            実施あり/なしを切り替える
+                                                        </button>
+                                                    )}
+                                                </div>
+
+                                                <div className="bg-white p-3 rounded-lg border border-indigo-100">
+                                                    <span className="text-indigo-600 font-bold block mb-0.5">今回（第{(formData.p3_followup_history || []).length + 1}回）面談予定日時</span>
+                                                    <span className="font-black text-sm text-blue-900">
+                                                        {formData.p2_m5_followup_date ? `${formData.p2_m5_followup_date} ${formData.p2_m5_followup_time || ''}` : '日程未定'}
+                                                    </span>
+                                                    {isFollowSheetRequired && followupOneWeekBeforeDate && currentRole !== 'employee' && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                const mgrEmail = usersList.find(u => u.id === formData.assigned_manager_id)?.email || formData.manager_email || '';
+                                                                setEmailDraft({
+                                                                    to: mgrEmail,
+                                                                    subject: `【リマインド】復職後フォロー面談1週間前・フォローシート入力のお願い (${formData.name}さん)`,
+                                                                    body: `職制担当者 様\n\n${formData.name} さんの復職後フォロー面談（予定日時: ${formData.p2_m5_followup_date} ${formData.p2_m5_followup_time || ''}）の1週間前となりました。\nポータルの「Phase Ⅲ フォローシート」を活用し、本人評価・職制評価を入力のうえフォロー面談の実施をお願いいたします。\n\n▼就業支援ポータル\n${getPortalUrl()}`,
+                                                                    onClose: () => {}
+                                                                });
+                                                            }}
+                                                            className="mt-1.5 px-2 py-0.5 bg-purple-600 text-white rounded text-[10px] font-bold block"
+                                                        >
+                                                            🔔 1週間前({followupOneWeekBeforeDate})通知作成
+                                                        </button>
+                                                    )}
+                                                </div>
+                                            </div>
+
+                                            {(formData.p2_hr_company_judgment || formData.p2_hr_final_decision_doc || formData.p2_ohp_decision_doc) && (
+                                                <div className="bg-white p-3 rounded-lg border border-indigo-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                                    <div>
+                                                        <span className="font-bold text-slate-600">復職時の会社判断・決定通知：</span>
+                                                        <span className="font-bold text-slate-900 ml-1">{formData.p2_hr_company_judgment || 'PDF参照'}</span>
+                                                    </div>
+                                                    <div className="flex gap-2">
+                                                        {formData.p2_ohp_decision_doc && (
+                                                            <a href={formData.p2_ohp_decision_doc.downloadUrl} download={formData.p2_ohp_decision_doc.fileName} target="_blank" rel="noopener noreferrer" className="px-2.5 py-1 bg-purple-100 text-purple-900 rounded font-bold">復職時 産業医通知DL</a>
+                                                        )}
+                                                        {formData.p2_hr_final_decision_doc && (
+                                                            <a href={formData.p2_hr_final_decision_doc.downloadUrl} download={formData.p2_hr_final_decision_doc.fileName} target="_blank" rel="noopener noreferrer" className="px-2.5 py-1 bg-blue-100 text-blue-900 rounded font-bold">復職時 会社判断通知DL</a>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </div>
+
+                                        {/* 過去のフォローシート＆面談履歴（繰り返し実施のアーカイブ） */}
+                                        {(formData.p3_followup_history || []).length > 0 && (
+                                            <div className="border border-slate-200 rounded-xl p-4 bg-slate-50 space-y-3">
+                                                <h4 className="font-bold text-slate-800 text-xs sm:text-sm flex items-center gap-2">
+                                                    <Clock className="w-4 h-4 text-slate-600"/> 過去のフォローシート・面談実施履歴（全 {(formData.p3_followup_history || []).length} 回）
+                                                </h4>
+                                                <div className="space-y-2">
+                                                    {(formData.p3_followup_history || []).map((h) => (
+                                                        <div key={h.id} className="bg-white p-3 rounded-lg border border-slate-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                                            <div className="space-y-0.5">
+                                                                <div className="flex flex-wrap items-center gap-2">
+                                                                    <span className="bg-slate-800 text-white font-bold px-2 py-0.5 rounded">第 {h.round} 回</span>
+                                                                    <span className="font-bold text-slate-700">面談日: {h.meetingDate}</span>
+                                                                    {h.usedFollowSheet && (
+                                                                        <span className={`px-2 py-0.5 rounded font-bold ${h.matched ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'}`}>
+                                                                            本人({h.empScores.q1}/{h.empScores.q2}/{h.empScores.q3}) vs 職制({h.mgrScores.q1}/{h.mgrScores.q2}/{h.mgrScores.q3}) {h.matched ? '一致' : '乖離あり'}
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                                {h.meetingMemo && <p className="text-slate-600">面談メモ: {h.meetingMemo}</p>}
+                                                            </div>
+                                                            <span className="text-[11px] text-indigo-700 font-bold whitespace-nowrap">→ 次回設定: {h.nextSlot}</span>
+                                                        </div>
+                                                    ))}
                                                 </div>
                                             </div>
                                         )}
@@ -5743,88 +6203,387 @@
                                             </div>
                                         </div>
 
-                                        <div className="space-y-6">
-                                            {[
-                                                { id: 'q1', title: '① 安全上の問題がある、もしくは、起こす不安があるか (ヒヤリハット等)' },
-                                                { id: 'q2', title: '② 健康上の理由による欠勤、突発年休、遅刻早退なく勤務できているか' },
-                                                { id: 'q3', title: '③ パフォーマンスの回復度合い (本来の職能を5とする)' }
-                                            ].map((q) => (
-                                                <div key={q.id} className="border border-slate-200 rounded-lg overflow-hidden shadow-sm">
-                                                    <div className="bg-slate-50 p-3 border-b border-slate-200 font-bold text-slate-800 text-sm">{q.title}</div>
-                                                    <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-200">
-                                                        <div className={`p-4 ${canEditEmp4 ? 'bg-blue-50/50' : 'bg-slate-50 opacity-80'}`}>
-                                                            <div className="text-sm font-bold text-blue-800 mb-3 flex items-center gap-1"><User className="w-4 h-4"/>本人評価</div>
-                                                            <div className="flex justify-between px-2">
-                                                                {[1, 2, 3, 4, 5].map(score => (
-                                                                    <label key={`emp_${q.id}_${score}`} className="flex flex-col items-center gap-1 cursor-pointer"><input type="radio" name={`emp_${q.id}`} value={score} checked={String(formData[`emp_${q.id}`]) === String(score)} onChange={handleInputChange} disabled={!canEditEmp4} className="w-5 h-5 text-blue-600"/><span className="text-xs font-medium">{score}</span></label>
-                                                                ))}
+                                        {/* 2. フォローシート入力エリア（実施ありの場合のみ表示、実施なしの場合は省略案内） */}
+                                        {!isFollowSheetRequired ? (
+                                            <div className="border-2 border-slate-300 bg-slate-50 rounded-xl p-6 space-y-2">
+                                                <div className="flex items-center gap-2 font-black text-slate-800 text-sm sm:text-base">
+                                                    <Info className="w-5 h-5 text-blue-600"/> フォローシート実施なし（安全・勤怠等に影響しないパターン）
+                                                </div>
+                                                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                                                    職場復帰判定会議にて「フォローシート実施なし」と判定されています。フォローシートの入力は不要ですので、下の<strong>「復職後 5者面談（検討会）記録 ＆ 制限判定」</strong>を実施して完了へ進んでください。
+                                                </p>
+                                            </div>
+                                        ) : (
+                                            <div className="space-y-5 border-2 border-blue-200 rounded-xl p-5 sm:p-6 bg-blue-50/20">
+                                                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-blue-200 pb-3">
+                                                    <div>
+                                                        <h3 className="font-black text-slate-800 text-base">
+                                                            第 {(formData.p3_followup_history || []).length + 1} 回 フォローシート（本人評価と職制評価が一致するまで繰り返し実施）
+                                                        </h3>
+                                                        <p className="text-xs text-slate-600">5者面談の前に本人・職制それぞれで入力してください。</p>
+                                                    </div>
+                                                    <div className="flex items-center gap-2">
+                                                        {isFollowSheetMatched ? (
+                                                            <span className="bg-emerald-600 text-white text-xs font-black px-3 py-1 rounded-full">✅ 本人評価・職制評価 一致</span>
+                                                        ) : hasEvalGap ? (
+                                                            <span className="bg-amber-500 text-white text-xs font-black px-3 py-1 rounded-full">⚠️ 評価に不一致（ズレ）あり</span>
+                                                        ) : (
+                                                            <span className="bg-slate-200 text-slate-700 text-xs font-bold px-3 py-1 rounded-full">入力待ち</span>
+                                                        )}
+                                                    </div>
+                                                </div>
+
+                                                {[
+                                                    { id: 'q1', title: '① 安全上の問題がある、もしくは、起こす不安があるか (ヒヤリハット等)' },
+                                                    { id: 'q2', title: '② 健康上の理由による欠勤、突発年休、遅刻早退なく勤務できているか' },
+                                                    { id: 'q3', title: '③ パフォーマンスの回復度合い (本来の職能を5とする)' }
+                                                ].map((q) => (
+                                                    <div key={q.id} className="border border-slate-200 rounded-lg overflow-hidden shadow-sm bg-white">
+                                                        <div className="bg-slate-50 p-3 border-b border-slate-200 font-bold text-slate-800 text-sm">{q.title}</div>
+                                                        <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-200">
+                                                            <div className={`p-4 ${canEditEmp4 ? 'bg-blue-50/50' : 'bg-slate-50 opacity-80'}`}>
+                                                                <div className="text-sm font-bold text-blue-800 mb-3 flex items-center gap-1"><User className="w-4 h-4"/>本人評価</div>
+                                                                <div className="flex justify-between px-2">
+                                                                    {[1, 2, 3, 4, 5].map(score => (
+                                                                        <label key={`emp_${q.id}_${score}`} className="flex flex-col items-center gap-1 cursor-pointer"><input type="radio" name={`emp_${q.id}`} value={score} checked={String(formData[`emp_${q.id}`]) === String(score)} onChange={handleInputChange} disabled={!canEditEmp4} className="w-5 h-5 text-blue-600"/><span className="text-xs font-medium">{score}</span></label>
+                                                                    ))}
+                                                                </div>
                                                             </div>
-                                                        </div>
-                                                        <div className={`p-4 ${canEditMgr4 ? 'bg-emerald-50/50' : 'bg-slate-50 opacity-80'}`}>
-                                                            <div className="text-sm font-bold text-emerald-800 mb-3 flex items-center gap-1"><Briefcase className="w-4 h-4"/>職制評価</div>
-                                                            <div className="flex justify-between px-2">
-                                                                {[1, 2, 3, 4, 5].map(score => (
-                                                                    <label key={`mgr_${q.id}_${score}`} className="flex flex-col items-center gap-1 cursor-pointer"><input type="radio" name={`mgr_${q.id}`} value={score} checked={String(formData[`mgr_${q.id}`]) === String(score)} onChange={handleInputChange} disabled={!canEditMgr4} className="w-5 h-5 text-emerald-600"/><span className="text-xs font-medium">{score}</span></label>
-                                                                ))}
+                                                            <div className={`p-4 ${canEditMgr4 ? 'bg-emerald-50/50' : 'bg-slate-50 opacity-80'}`}>
+                                                                <div className="text-sm font-bold text-emerald-800 mb-3 flex items-center gap-1"><Briefcase className="w-4 h-4"/>職制評価</div>
+                                                                <div className="flex justify-between px-2">
+                                                                    {[1, 2, 3, 4, 5].map(score => (
+                                                                        <label key={`mgr_${q.id}_${score}`} className="flex flex-col items-center gap-1 cursor-pointer"><input type="radio" name={`mgr_${q.id}`} value={score} checked={String(formData[`mgr_${q.id}`]) === String(score)} onChange={handleInputChange} disabled={!canEditMgr4} className="w-5 h-5 text-emerald-600"/><span className="text-xs font-medium">{score}</span></label>
+                                                                    ))}
+                                                                </div>
                                                             </div>
                                                         </div>
                                                     </div>
+                                                ))}
+
+                                                {hasEvalGap && (
+                                                    <div className="bg-orange-50 border border-orange-300 p-4 rounded-lg flex items-center gap-3">
+                                                        <AlertTriangle className="w-6 h-6 text-orange-600 flex-shrink-0"/>
+                                                        <p className="text-xs sm:text-sm text-orange-900 font-bold">本人評価と職制評価が一致していません。5者面談ですり合わせを行い、継続フォローが必要な場合は下の「フォロー継続（次回フォローシート＆次回面談設定）」を実行してください。</p>
+                                                    </div>
+                                                )}
+
+                                                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                                    <div><label className="block text-sm font-bold text-blue-800 mb-2">本人の気になっている点・相談</label><textarea name="emp_comment" value={formData.emp_comment || ''} onChange={handleInputChange} disabled={!canEditEmp4} className="w-full p-3 border border-blue-300 rounded-md h-24 text-sm bg-white"></textarea></div>
+                                                    <div><label className="block text-sm font-bold text-emerald-800 mb-2">職制の気になっている点・相談</label><textarea name="mgr_comment" value={formData.mgr_comment || ''} onChange={handleInputChange} disabled={!canEditMgr4} className="w-full p-3 border border-emerald-300 rounded-md h-24 text-sm bg-white"></textarea></div>
                                                 </div>
-                                            ))}
 
-                                            {hasEvalGap && (
-                                                <div className="bg-orange-50 border border-orange-300 p-4 rounded-lg flex items-center gap-3">
-                                                    <AlertTriangle className="w-6 h-6 text-orange-600 flex-shrink-0"/>
-                                                    <p className="text-sm text-orange-800 font-bold">本人と職制の評価に乖離（ズレ）があります。このまま完了せず、保健師へ連絡してフォローの継続を依頼してください。</p>
-                                                </div>
-                                            )}
-
-                                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                                                <div><label className="block text-sm font-bold text-blue-800 mb-2">本人の気になっている点・相談</label><textarea name="emp_comment" value={formData.emp_comment || ''} onChange={handleInputChange} disabled={!canEditEmp4} className="w-full p-3 border border-blue-300 rounded-md h-28 text-sm bg-white"></textarea></div>
-                                                <div><label className="block text-sm font-bold text-emerald-800 mb-2">職制の気になっている点・相談</label><textarea name="mgr_comment" value={formData.mgr_comment || ''} onChange={handleInputChange} disabled={!canEditMgr4} className="w-full p-3 border border-emerald-300 rounded-md h-28 text-sm bg-white"></textarea></div>
-                                            </div>
-
-                                            <div className="flex flex-col sm:flex-row justify-between items-center gap-4 pt-6 border-t">
-                                                <button onClick={() => { saveData({}); showToast("入力内容を上書き保存しました。", "success"); }} className="px-6 py-2 border border-slate-300 text-slate-600 rounded-md font-bold">入力内容を上書き保存</button>
-                                                {(isAdmin || canEdit('manager') || canEdit('ohp')) && (
-                                                    <button onClick={() => {
-                                                        if (hasEvalGap) {
-                                                            saveData({ contact_logs: [...(formData.contact_logs || []), { date: new Date().toLocaleString('ja-JP'), text: `【システム通知】フォローシートの評価に乖離が検知されました。保健師によるフォロー介入をお願いします。`, author: 'システム', role: 'system' }] });
-                                                            showToast("保健師へフォロー継続の通知を記録しました。", "info");
-                                                        } else {
-                                                            saveData({ phase: 5 });
-                                                            setEmailDraft({ to: formData.emp_contact_email || '', subject: `【就業支援ポータル】プログラム完了のお知らせ (${formData.name}さん)`, body: `${formData.name} 様\n\n就業支援プログラムがすべて完了いたしました。\n▼ポータルURL\n${getPortalUrl()}`, onClose: () => {} });
-                                                        }
-                                                    }} className={`${hasEvalGap ? 'bg-orange-500' : 'bg-blue-600'} text-white font-bold py-3 px-8 rounded-md shadow-sm`}>
-                                                        {hasEvalGap ? '保健師にフォローを依頼する' : '就業支援プログラムを完了する'}
+                                                <div className="flex justify-end">
+                                                    <button type="button" onClick={() => { saveData({}); showToast("フォローシートの入力内容を保存しました。", "success"); }} className="px-5 py-2 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 rounded-lg font-bold text-xs shadow-xs">
+                                                        フォローシート入力内容を一時保存
                                                     </button>
+                                                </div>
+                                            </div>
+                                        )}
+
+                                        {/* 3. 復職後 5者面談（検討会）記録 ＆ 制限判定（制限解除 / 制限継続 / 恒久的にNG） */}
+                                        {currentRole !== 'employee' && (
+                                            <div className="border-2 border-purple-300 rounded-xl p-6 bg-purple-50/30 space-y-5">
+                                                <div className="flex flex-wrap justify-between items-center gap-2 border-b border-purple-200 pb-3">
+                                                    <div>
+                                                        <span className="text-[10px] font-bold bg-purple-700 text-white px-2 py-0.5 rounded">復職後5者面談・検討会</span>
+                                                        <h3 className="text-lg font-bold text-slate-800 mt-1">復職後 5者面談の確認・制限判定（解除 ／ 継続 ／ 恒久的にNG）</h3>
+                                                    </div>
+                                                    <div className="flex items-center gap-2">
+                                                        <span className="text-xs font-bold text-purple-900">面談・検討会実施日:</span>
+                                                        <input type="date" name="p3_meeting_date" value={formData.p3_meeting_date || formatDateObj(new Date())} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin} className="p-1.5 border border-purple-300 rounded bg-white text-xs font-bold"/>
+                                                    </div>
+                                                </div>
+
+                                                {/* 制限判定 3択カード */}
+                                                <div className="space-y-3">
+                                                    <label className="block text-xs sm:text-sm font-black text-slate-800">■ 就業上の制限・措置に関する判定を選択してください</label>
+                                                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                                                        {[
+                                                            { val: 'lifted', title: '① 制限解除（制限なし・通常勤務可能）', desc: '制限を解除し通常勤務へ移行（または制限なしで問題なく完了）', activeCls: 'bg-emerald-50 border-emerald-600 text-emerald-950' },
+                                                            { val: 'continued', title: '② 制限継続（再フォロー実施）', desc: '就業制限を継続し、再度フォローシートと次回面談を実施', activeCls: 'bg-amber-50 border-amber-500 text-amber-950' },
+                                                            { val: 'permanent_ng', title: '③ 恒久的にNG（恒久的制限）', desc: '医学的・安全上の理由により特定業務を恒久的に不可とする', activeCls: 'bg-rose-50 border-rose-600 text-rose-950' }
+                                                        ].map((opt) => {
+                                                            const curRes = formData.p3_restriction_result || 'lifted';
+                                                            return (
+                                                                <button
+                                                                    key={opt.val}
+                                                                    type="button"
+                                                                    disabled={!canEdit('ohp') && !isAdmin}
+                                                                    onClick={() => setFormData(prev => ({ ...prev, p3_restriction_result: opt.val }))}
+                                                                    className={`p-3.5 rounded-xl border-2 text-left transition-all ${curRes === opt.val ? `${opt.activeCls} shadow-xs` : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'}`}
+                                                                >
+                                                                    <div className="font-black text-xs sm:text-sm mb-1">{opt.title}</div>
+                                                                    <div className="text-[11px] opacity-85 leading-snug">{opt.desc}</div>
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    </div>
+
+                                                    {/* ① 制限解除の詳細 */}
+                                                    {(formData.p3_restriction_result || 'lifted') === 'lifted' && (
+                                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-4 bg-emerald-50/70 border border-emerald-200 rounded-xl text-xs">
+                                                            <div>
+                                                                <label className="block font-bold text-emerald-900 mb-1">通常勤務開始日（制限解除日）</label>
+                                                                <input type="date" name="p3_lifted_effective_date" value={formData.p3_lifted_effective_date || ''} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin} className="w-full p-2 border border-emerald-300 rounded bg-white font-bold"/>
+                                                            </div>
+                                                            <div>
+                                                                <label className="block font-bold text-emerald-900 mb-1">判定結果の表記（決定通知メールへ自動反映）</label>
+                                                                <input type="text" name="p3_lifted_label" value={formData.p3_lifted_label ?? '通常勤務可能（現場復帰可能）'} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin} className="w-full p-2 border border-emerald-300 rounded bg-white font-bold"/>
+                                                            </div>
+                                                        </div>
+                                                    )}
+
+                                                    {/* ② 制限継続・次回面談日時の設定 */}
+                                                    {formData.p3_restriction_result === 'continued' && (
+                                                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 bg-amber-50/80 border border-amber-300 rounded-xl text-xs">
+                                                            <div className="sm:col-span-3">
+                                                                <label className="block font-bold text-amber-950 mb-1">継続する就業制限・配慮内容</label>
+                                                                <input type="text" name="p3_continued_detail" value={formData.p3_continued_detail ?? (formData.p2_m5_restriction_detail || '')} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin} placeholder="継続する制限内容を記載" className="w-full p-2 border border-amber-300 rounded bg-white font-bold"/>
+                                                            </div>
+                                                            <div className="sm:col-span-2">
+                                                                <label className="block font-bold text-amber-950 mb-1">次回（第{(formData.p3_followup_history || []).length + 2}回）面談予定日 <span className="text-red-600">*</span></label>
+                                                                <input type="date" name="p3_next_meeting_date" value={formData.p3_next_meeting_date || ''} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin} className="w-full p-2 border border-amber-400 rounded bg-white font-bold"/>
+                                                            </div>
+                                                            <div>
+                                                                <label className="block font-bold text-amber-950 mb-1">次回面談時間</label>
+                                                                <select name="p3_next_meeting_time" value={formData.p3_next_meeting_time || '10:00'} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin} className="w-full p-2 border border-amber-400 rounded bg-white font-bold">
+                                                                    {TIME_OPTIONS_30MIN.map(t => <option key={t} value={t}>{t}</option>)}
+                                                                </select>
+                                                            </div>
+                                                        </div>
+                                                    )}
+
+                                                    {/* ③ 恒久的にNGの詳細（原因・NG業務） */}
+                                                    {formData.p3_restriction_result === 'permanent_ng' && (
+                                                        <div className="space-y-3 p-4 bg-rose-50 border-2 border-rose-400 rounded-xl text-xs">
+                                                            <div className="font-black text-rose-900 flex items-center gap-1.5">
+                                                                <AlertTriangle className="w-4 h-4 text-rose-600"/> 恒久的にNGとする原因（理由）および対象業務を明記してください
+                                                            </div>
+                                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                                                <div>
+                                                                    <label className="block font-bold text-rose-950 mb-1">何が原因で恒久的NGか（疾患・症状固定・安全上の理由等） <span className="text-red-600">*</span></label>
+                                                                    <input type="text" name="p3_permanent_ng_cause" value={formData.p3_permanent_ng_cause || ''} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin} placeholder="例：腰椎椎間板ヘルニアの症状固定により再発リスクが高いため" className="w-full p-2 border border-rose-300 rounded bg-white font-bold"/>
+                                                                </div>
+                                                                <div>
+                                                                    <label className="block font-bold text-rose-950 mb-1">恒久的にNGとする業務・作業内容 <span className="text-red-600">*</span></label>
+                                                                    <input type="text" name="p3_permanent_ng_work" value={formData.p3_permanent_ng_work || ''} onChange={handleInputChange} disabled={!canEdit('ohp') && !isAdmin} placeholder="例：15kg以上の重量物運搬、深夜交替勤務" className="w-full p-2 border border-rose-300 rounded bg-white font-bold"/>
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                    )}
+                                                </div>
+
+                                                <div>
+                                                    <label className="block text-xs font-bold text-slate-700 mb-1">5者面談 確認メモ・議事録</label>
+                                                    <textarea name="p3_meeting_memo" value={formData.p3_meeting_memo || ''} onChange={handleInputChange} disabled={!canEdit('ohp') && !canEdit('manager') && !isAdmin} placeholder="5者面談で確認した内容や今後のフォロー方針を記載してください" className="w-full p-2.5 border border-slate-300 rounded-lg h-20 text-xs sm:text-sm bg-white"></textarea>
+                                                </div>
+
+                                                {isFollowSheetRequired && (
+                                                    <label className="flex items-center gap-2.5 p-3 bg-white rounded-xl border border-purple-300 cursor-pointer font-bold text-xs sm:text-sm text-purple-950">
+                                                        <input type="checkbox" name="p3_followsheet_checked" checked={Boolean(formData.p3_followsheet_checked)} onChange={handleCheckboxChange} disabled={!canEdit('ohp') && !canEdit('manager') && !isAdmin} className="w-4 h-4 text-purple-600 rounded"/>
+                                                        <span>5者面談にてフォローシート（本人評価・職制評価）を確認しました</span>
+                                                    </label>
+                                                )}
+
+                                                {/* 再フォロー設定（評価不一致・制限継続時）＆ 完了ボタン */}
+                                                {(isAdmin || canEdit('ohp') || canEdit('manager')) && (
+                                                    <div className="flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-3 pt-3 border-t border-purple-200">
+                                                        <div className="flex flex-wrap items-center gap-2">
+                                                            {formData.p3_restriction_result !== 'continued' && (
+                                                                <div className="flex items-center gap-1.5 bg-white px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs">
+                                                                    <span className="font-bold text-slate-600">再フォロー時の次回面談日:</span>
+                                                                    <input type="date" name="p3_next_meeting_date" value={formData.p3_next_meeting_date || ''} onChange={handleInputChange} className="p-1 border rounded text-xs font-bold"/>
+                                                                    <select name="p3_next_meeting_time" value={formData.p3_next_meeting_time || '10:00'} onChange={handleInputChange} className="p-1 border rounded text-xs font-bold">
+                                                                        {TIME_OPTIONS_30MIN.map(t => <option key={t} value={t}>{t}</option>)}
+                                                                    </select>
+                                                                </div>
+                                                            )}
+                                                            <button
+                                                                type="button"
+                                                                onClick={handleRepeatFollowupRound}
+                                                                className="px-4 py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl text-xs shadow-sm flex items-center gap-1.5"
+                                                            >
+                                                                <RotateCcw className="w-4 h-4"/> フォロー継続：記録を保存して次回フォローシート＆面談を設定
+                                                            </button>
+                                                        </div>
+
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                if (formData.p3_restriction_result === 'continued') {
+                                                                    showToast("「② 制限継続」が選択されています。左側の「フォロー継続」ボタンから次回面談日を設定してください。", "warning");
+                                                                    return;
+                                                                }
+                                                                if (formData.p3_restriction_result === 'permanent_ng' && (!(formData.p3_permanent_ng_cause || '').trim() || !(formData.p3_permanent_ng_work || '').trim())) {
+                                                                    showToast("恒久的NGの原因（理由）と対象業務を入力してください。", "warning");
+                                                                    return;
+                                                                }
+                                                                if (isFollowSheetRequired) {
+                                                                    if (!isFollowSheetAllAnswered) {
+                                                                        showToast("フォローシート（本人評価・職制評価①〜③）が未入力です。", "warning");
+                                                                        return;
+                                                                    }
+                                                                    if (hasEvalGap) {
+                                                                        showToast("本人評価と職制評価が一致していません。再度フォローシートと次回面談を実施するか、すり合わせ後に一致させてください。", "warning");
+                                                                        return;
+                                                                    }
+                                                                    if (!formData.p3_followsheet_checked) {
+                                                                        showToast("「5者面談にてフォローシートを確認しました」にチェックを入れてください。", "warning");
+                                                                        return;
+                                                                    }
+                                                                }
+                                                                const nextCond = formData.p3_restriction_result === 'permanent_ng'
+                                                                    ? `【恒久的NG】${formData.p3_permanent_ng_work}（原因：${formData.p3_permanent_ng_cause}）`
+                                                                    : '';
+                                                                saveData({ phase: 5, condition_text: nextCond });
+                                                                setEmailDraft({
+                                                                    to: formData.emp_contact_email || '',
+                                                                    subject: `【就業支援ポータル】復職後5者面談完了・プログラム終了のお知らせ (${formData.name}さん)`,
+                                                                    body: `${formData.name} 様\n\n復職後の5者面談での確認が完了し、就業支援プログラムが終了いたしました。\n${nextCond ? `\n■ 今後の恒久的就業措置：${nextCond}\n` : ''}\n▼就業支援ポータル\n${getPortalUrl()}`,
+                                                                    onClose: () => {}
+                                                                });
+                                                            }}
+                                                            className="px-6 py-3 bg-blue-600 hover:bg-blue-700 text-white font-black rounded-xl text-xs sm:text-sm shadow-md flex items-center justify-center gap-1.5"
+                                                        >
+                                                            <CheckCircle className="w-4 h-4"/> 5者面談確認OK・就業支援プログラムを完了する
+                                                        </button>
+                                                    </div>
                                                 )}
                                             </div>
+                                        )}
 
-                                            {(canEdit('ohp') || canEdit('manager') || isAdmin) && (
-                                                <div className="flex justify-start pt-4 border-t border-slate-200">
-                                                    <button type="button" onClick={() => requestConfirm("就業支援PGへ戻しますか？", () => saveData({ phase: 3 }))} className="text-sm bg-red-50 hover:bg-red-100 text-red-600 font-bold py-2 px-4 rounded-md shadow-sm flex items-center justify-center gap-2 border border-red-200">
-                                                        <RotateCcw className="w-4 h-4"/> 就業支援PGへ戻る
-                                                    </button>
+                                        {/* 4. Phase Ⅲ で必要になるパターン用：「就業措置に関する決定通知（制限なし／制限解除・措置変更）」アップロード＆メール通知 */}
+                                        {currentRole !== 'employee' && (
+                                            <div className="border-2 border-emerald-300 rounded-xl p-6 bg-emerald-50/40 space-y-4">
+                                                <div className="flex flex-wrap justify-between items-center gap-2 border-b border-emerald-200 pb-3">
+                                                    <div>
+                                                        <span className="text-[10px] font-bold bg-emerald-700 text-white px-2 py-0.5 rounded">制限解除（制限なし）・措置変更時に発行するパターン用</span>
+                                                        <h3 className="text-base sm:text-lg font-bold text-emerald-950 flex items-center gap-2 mt-1">
+                                                            <Upload className="w-5 h-5 text-emerald-700"/> Phase Ⅲ 就業措置に関する決定通知（制限解除等）ステータス管理＆メール通知
+                                                        </h3>
+                                                    </div>
+                                                    <div className="flex items-center gap-2">
+                                                        <span className={`text-xs font-black px-3 py-1 rounded-full border ${(DECISION_NOTICE_STATUS_MAP[formData.p3_decision_notice_status || 'none'] || DECISION_NOTICE_STATUS_MAP.none).cls}`}>
+                                                            {(DECISION_NOTICE_STATUS_MAP[formData.p3_decision_notice_status || 'none'] || DECISION_NOTICE_STATUS_MAP.none).label}
+                                                        </span>
+                                                        {(canEdit('ohp') || isAdmin) && (
+                                                            <select
+                                                                value={formData.p3_decision_notice_status || 'none'}
+                                                                onChange={(e) => { saveData({ p3_decision_notice_status: e.target.value }); showToast("Phase Ⅲ 決定通知ステータスを更新しました。", "success"); }}
+                                                                className="p-1.5 border border-slate-300 rounded-lg text-xs font-bold bg-white"
+                                                            >
+                                                                <option value="none">未発行（不要）</option>
+                                                                <option value="ohp_uploaded">① 健康支援UP済（瀧沢さん確認待ち）</option>
+                                                                <option value="hr_uploaded">② 人事G会社判断UP済（全員送付待ち）</option>
+                                                                <option value="completed">③ 関係者全員送付・写し保管完了</option>
+                                                            </select>
+                                                        )}
+                                                    </div>
                                                 </div>
-                                            )}
-                                        </div>
+
+                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-white p-3.5 rounded-xl border border-emerald-200 text-xs">
+                                                    <div>
+                                                        <label className="block font-bold text-slate-600 mb-1">TO：人事G 瀧沢さん メールアドレス</label>
+                                                        <input type="email" name="decision_to_takizawa_email" value={formData.decision_to_takizawa_email || ''} onChange={handleInputChange} placeholder="例: takizawa@example.com" className="w-full p-2 border border-slate-300 rounded bg-white"/>
+                                                    </div>
+                                                    <div>
+                                                        <label className="block font-bold text-slate-600 mb-1">CC：川副さん（または担当職制）メールアドレス</label>
+                                                        <input type="email" name="decision_cc_kawasoe_email" value={formData.decision_cc_kawasoe_email || ''} onChange={handleInputChange} placeholder="例: kawasoe@example.com" className="w-full p-2 border border-slate-300 rounded bg-white"/>
+                                                    </div>
+                                                </div>
+
+                                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                                    <div className="bg-white p-4 rounded-xl border border-emerald-200 space-y-3">
+                                                        <span className="text-[11px] font-black bg-purple-700 text-white px-2.5 py-0.5 rounded">ステップ① 健康支援センター</span>
+                                                        <h4 className="font-bold text-slate-800 text-xs sm:text-sm">「制限なし（通常勤務可能）」等の決定通知PDFアップロード → 瀧沢さん・川副さんへ通知</h4>
+                                                        {formData.p3_ohp_decision_doc && (
+                                                            <div className="p-2 bg-emerald-50 border border-emerald-200 rounded text-xs flex items-center justify-between">
+                                                                <span className="font-bold text-emerald-900 truncate">✅ {formData.p3_ohp_decision_doc.fileName}</span>
+                                                                <a href={formData.p3_ohp_decision_doc.downloadUrl} download={formData.p3_ohp_decision_doc.fileName} target="_blank" rel="noopener noreferrer" className="px-2 py-1 bg-emerald-600 text-white rounded font-bold ml-2">DL</a>
+                                                            </div>
+                                                        )}
+                                                        {(canEdit('ohp') || isAdmin) && (
+                                                            <div className="space-y-2">
+                                                                <input type="file" accept=".pdf,image/*" onChange={(e) => setP3OhpDecisionFile(e.target.files?.[0] || null)} className="w-full p-1.5 border rounded text-xs"/>
+                                                                <button type="button" disabled={isUploadingP3OhpDecision || !p3OhpDecisionFile} onClick={handleUploadP3OhpDecisionNotice} className="w-full py-2.5 bg-purple-700 hover:bg-purple-800 disabled:bg-slate-300 text-white font-bold rounded-lg text-xs">
+                                                                    {isUploadingP3OhpDecision ? 'アップロード中...' : 'PDFをUP＆ひな型メール（TO:瀧沢さん/CC:川副さん）作成'}
+                                                                </button>
+                                                            </div>
+                                                        )}
+                                                    </div>
+
+                                                    <div className="bg-white p-4 rounded-xl border border-emerald-200 space-y-3">
+                                                        <span className="text-[11px] font-black bg-blue-700 text-white px-2.5 py-0.5 rounded">ステップ② 人事G（瀧沢さん）</span>
+                                                        <h4 className="font-bold text-slate-800 text-xs sm:text-sm">会社判断・措置期間・代表者名記入 ＆ 確認済PDFアップロード → 全員送付</h4>
+                                                        {formData.p3_hr_final_decision_doc && (
+                                                            <div className="p-2 bg-blue-50 border border-blue-200 rounded text-xs flex items-center justify-between">
+                                                                <span className="font-bold text-blue-900 truncate">✅ {formData.p3_hr_final_decision_doc.fileName}</span>
+                                                                <a href={formData.p3_hr_final_decision_doc.downloadUrl} download={formData.p3_hr_final_decision_doc.fileName} target="_blank" rel="noopener noreferrer" className="px-2 py-1 bg-blue-600 text-white rounded font-bold ml-2">DL</a>
+                                                            </div>
+                                                        )}
+                                                        <div className="space-y-2 text-xs">
+                                                            <input type="text" name="p3_hr_company_judgment" value={formData.p3_hr_company_judgment || ''} onChange={handleInputChange} disabled={!isAdmin} placeholder="会社判断（例：12/7〜通常勤務・就業制限解除）" className="w-full p-2 border rounded bg-white"/>
+                                                            <div className="grid grid-cols-2 gap-2">
+                                                                <input type="text" name="p3_hr_measure_period" value={formData.p3_hr_measure_period || ''} onChange={handleInputChange} disabled={!isAdmin} placeholder="措置期間・解除日" className="w-full p-1.5 border rounded bg-white"/>
+                                                                <input type="text" name="p3_hr_rep_name" value={formData.p3_hr_rep_name || ''} onChange={handleInputChange} disabled={!isAdmin} placeholder="発行人事元 代表者名" className="w-full p-1.5 border rounded bg-white"/>
+                                                            </div>
+                                                        </div>
+                                                        {isAdmin && (
+                                                            <div className="space-y-2">
+                                                                <input type="file" accept=".pdf,image/*" onChange={(e) => setP3HrTakizawaFile(e.target.files?.[0] || null)} className="w-full p-1.5 border rounded text-xs"/>
+                                                                <button type="button" disabled={isUploadingP3HrTakizawa || !p3HrTakizawaFile} onClick={handleUploadP3HrTakizawaDecisionNotice} className="w-full py-2 bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 text-white font-bold rounded-lg text-xs">
+                                                                    {isUploadingP3HrTakizawa ? 'アップロード中...' : '確認済PDFをUP＆全員（本人・川副さん・人事G・健康支援）宛メール作成'}
+                                                                </button>
+                                                                {formData.p3_decision_notice_status === 'hr_uploaded' && (
+                                                                    <button type="button" onClick={() => { saveData({ p3_decision_notice_status: 'completed' }); showToast("「③ 関係者全員送付・写し保管完了」に更新しました！", "success"); }} className="w-full py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-xs">
+                                                                        ✅ メール送付・写し保管完了にする
+                                                                    </button>
+                                                                )}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        )}
+
+                                        {(canEdit('ohp') || canEdit('manager') || isAdmin) && (
+                                            <div className="flex justify-start pt-4 border-t border-slate-200">
+                                                <button type="button" onClick={() => requestConfirm("就業支援PG（職場復帰判定会議）へ戻しますか？", () => saveData({ phase: 3 }))} className="text-sm bg-red-50 hover:bg-red-100 text-red-600 font-bold py-2 px-4 rounded-md shadow-sm flex items-center justify-center gap-2 border border-red-200">
+                                                    <RotateCcw className="w-4 h-4"/> 就業支援PGへ戻る
+                                                </button>
+                                            </div>
+                                        )}
                                     </div>
                                 )}
 
                                 {/* Phase 5: 完了 */}
-                                {actualPhase === 5 && currentPhase === 5 && (
-                                    <div className="bg-white p-12 rounded-xl shadow-sm border border-slate-200 text-center animate-fade-in-up">
-                                        <div className="inline-flex items-center justify-center w-20 h-20 rounded-full bg-green-100 mb-6"><CheckCircle className="w-10 h-10 text-green-600"/></div>
-                                        <h2 className="text-2xl font-bold text-slate-800 mb-4">就業支援プログラム 完了</h2>
-                                        <p className="text-slate-600 mb-8 max-w-lg mx-auto">通常業務への復帰が確認されました。今後のご活躍と、健康の維持をお祈りしております。</p>
-                                        {(canEdit('ohp') || canEdit('manager') || isAdmin) && (
-                                            <div className="mt-8 pt-8 border-t border-slate-100 flex justify-center">
-                                                <button type="button" onClick={() => requestConfirm("フォロー期間へ戻しますか？", () => saveData({ phase: 4 }))} className="text-sm bg-red-50 hover:bg-red-100 text-red-600 font-bold py-2 px-6 rounded-md shadow-sm flex items-center justify-center gap-2 border border-red-200">
-                                                    <RotateCcw className="w-4 h-4"/> フォロー期間へ戻る
-                                                </button>
+                                {currentPhase === 5 && (
+                                    <div className="bg-white p-10 rounded-xl shadow-sm border border-slate-200 text-center space-y-6 animate-fade-in-up">
+                                        <div className="w-16 h-16 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto">
+                                            <CheckCircle className="w-10 h-10"/>
+                                        </div>
+                                        <div className="space-y-2">
+                                            <h2 className="text-2xl font-black text-slate-800">就業支援プログラム 完了</h2>
+                                            <p className="text-sm text-slate-600">復職後の5者面談およびフォロー確認が完了しました。引き続き日々の健康管理にご留意ください。</p>
+                                        </div>
+                                        {formData.p3_restriction_result === 'permanent_ng' && (
+                                            <div className="max-w-xl mx-auto p-4 bg-rose-50 border border-rose-300 rounded-xl text-left text-xs space-y-1">
+                                                <div className="font-black text-rose-900">🚫 継続される恒久的就業制限（恒久的NG）</div>
+                                                <div className="font-bold text-rose-800">対象業務：{formData.p3_permanent_ng_work}</div>
+                                                <div className="text-rose-700">原因・理由：{formData.p3_permanent_ng_cause}</div>
                                             </div>
                                         )}
+                                        <div className="flex flex-wrap justify-center gap-3 pt-2">
+                                            <button type="button" onClick={() => window.print()} className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-sm flex items-center gap-2 shadow-sm">
+                                                <Printer className="w-4 h-4"/> 復帰支援プラン記録を印刷
+                                            </button>
+                                            {(canEdit('ohp') || isAdmin) && (
+                                                <button type="button" onClick={() => saveData({ phase: 4 })} className="px-5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-sm flex items-center gap-1.5 border border-slate-300">
+                                                    <RotateCcw className="w-4 h-4"/> Phase Ⅲ（フォロー期間）へ戻る
+                                                </button>
+                                            )}
+                                        </div>
                                     </div>
                                 )}
 
@@ -5863,30 +6622,27 @@
                     <div className="print-return-plan print-only hidden print:block bg-white text-black p-8 text-sm">
                         <h1 className="text-2xl font-bold text-center border-b-2 border-black pb-4 mb-8">職場復帰支援プラン（判定・配慮事項 記録）</h1>
                         <div className="mb-8">
-                            <h2 className="text-lg font-bold mb-2">1. 対象者情報</h2>
-                            <table className="w-full border-collapse border border-black text-left">
-                                <tbody>
-                                    <tr><th className="border border-black p-2 bg-gray-100 w-1/4">氏名</th><td className="border border-black p-2">{formData.name || '未入力'}</td><th className="border border-black p-2 bg-gray-100 w-1/4">社員番号</th><td className="border border-black p-2">{formData.empId || '未入力'}</td></tr>
-                                    <tr><th className="border border-black p-2 bg-gray-100">所属部署</th><td className="border border-black p-2">{formData.department || '未入力'}</td><th className="border border-black p-2 bg-gray-100">復職予定日</th><td className="border border-black p-2">{formData.p2_m5_return_date || '未指定'}</td></tr>
-                                </tbody>
-                            </table>
-                        </div>
-                        <div className="mb-8">
-                            <h2 className="text-lg font-bold mb-2">2. 就業判定結果（産業医・保健師・5者面談）</h2>
+                            <h2 className="text-lg font-bold mb-2">2. 就業判定結果（職場復帰判定会議・産業医・保健師）</h2>
                             <div className="p-4 border border-black min-h-[60px] font-bold text-base">
-                                {formData.p2_m5_return_ok === 'yes'
-                                    ? (formData.p2_m5_restriction === 'yes' ? '② 復職可（就業制限・配慮あり）' : '① 復職可（通常就業可・制限なし）')
-                                    : formData.doctor_final_judgment === 'restricted'
-                                        ? '② 就業制限・配慮が必要 (条件付き就業可)'
-                                        : '① 通常就業可 (制限・配慮なし)'}
+                                {formData.p2_m5_return_ok === 'conditional'
+                                    ? `② 条件付復職可${formData.p2_m5_return_comment ? `（${formData.p2_m5_return_comment}）` : ''}`
+                                    : formData.p2_m5_return_ok === 'yes'
+                                        ? (formData.p2_m5_restriction === 'yes' ? '② 復職可（就業制限・配慮あり）' : '① 復職可（通常就業可・制限なし）')
+                                        : formData.doctor_final_judgment === 'restricted'
+                                            ? '② 就業制限・配慮が必要 (条件付き就業可)'
+                                            : '① 通常就業可 (制限・配慮なし)'}
                             </div>
                         </div>
                         <div className="mb-8">
-                            <h2 className="text-lg font-bold mb-2">3. 就業上の制限・配慮事項（専門職・5者面談決定内容）</h2>
+                            <h2 className="text-lg font-bold mb-2">3. 就業上の制限・配慮事項（職場復帰判定会議・復職後面談決定内容）</h2>
                             <div className="p-4 border border-black min-h-[100px] whitespace-pre-wrap">
-                                {formData.p2_m5_restriction === 'yes'
-                                    ? `${formData.p2_m5_restriction_detail || '就業制限あり'}（解除予定日：${formData.p2_m5_restriction_end || '未定'}）`
-                                    : (formData.condition_text || '特になし')}
+                                {formData.p3_restriction_result === 'permanent_ng'
+                                    ? `【恒久的NG・就業制限】対象業務：${formData.p3_permanent_ng_work || '未記載'}\n原因・理由：${formData.p3_permanent_ng_cause || '未記載'}`
+                                    : formData.p3_restriction_result === 'lifted'
+                                        ? `就業制限解除済（${formData.p3_lifted_effective_date || ''}〜 ${formData.p3_lifted_label || '通常勤務可能'}）`
+                                        : formData.p2_m5_restriction === 'yes'
+                                            ? `${formData.p2_m5_restriction_detail || '就業制限あり'}（解除予定日：${formData.p2_m5_restriction_end || '未定'}）`
+                                            : (formData.condition_text || '特になし')}
                             </div>
                         </div>
                         <div className="mb-8">
